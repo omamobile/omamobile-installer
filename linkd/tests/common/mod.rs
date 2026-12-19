@@ -527,6 +527,20 @@ impl Peer {
             closed: false,
         })
     }
+    /// A peer whose daemon is gone: nothing comes in, and what is said is
+    /// lost, as with a daemon that died while it was being talked to.
+    pub fn gone() -> Peer {
+        let (stream, _theirs) = UnixStream::pair().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(1)))
+            .unwrap();
+        Peer {
+            stream,
+            buf: Vec::new(),
+            lines: Vec::new(),
+            closed: true,
+        }
+    }
     pub fn say(&mut self, line: &str) {
         let _ = self.stream.write_all(format!("{line}\n").as_bytes());
     }
@@ -691,17 +705,37 @@ impl Daemon {
     }
     /// The first-start screen program's stand-in, connected.
     pub fn screen(&mut self) -> &mut Peer {
-        if self.screen.is_none() {
-            self.screen = Peer::connect(&self.screen_path);
+        if self.screen.as_ref().is_none_or(|s| s.closed) {
+            let path = self.screen_path.clone();
+            self.screen = Some(self.peer(&path, "the screen socket"));
         }
-        self.screen.as_mut().expect("the screen socket")
+        self.screen.as_mut().unwrap()
     }
     /// The owner's session agent's stand-in, connected: the session is up.
     pub fn agent(&mut self) -> &mut Peer {
         if self.agent.as_ref().is_none_or(|a| a.closed) {
-            self.agent = Peer::connect(&self.agent_path);
+            let path = self.agent_path.clone();
+            self.agent = Some(self.peer(&path, "the agent socket"));
         }
-        self.agent.as_mut().expect("the agent socket")
+        self.agent.as_mut().unwrap()
+    }
+    /// A connection to one of the daemon's sockets. A daemon that has just
+    /// died (a kill point, between the caller's last look and now) leaves
+    /// its socket file with nobody listening: that is a peer that is gone,
+    /// and the caller's next look finds the daemon ended. A daemon that is
+    /// running and does not answer is a failure.
+    fn peer(&mut self, path: &Path, what: &str) -> Peer {
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(peer) = Peer::connect(path) {
+                return peer;
+            }
+            if self.exited().is_some() {
+                return Peer::gone();
+            }
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
