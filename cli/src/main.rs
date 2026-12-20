@@ -880,7 +880,7 @@ impl Fetcher {
 
     /// For a pretend run, which never reaches Google: a stand-in on this
     /// computer answers in its place, or nothing does. No proxy: a pretend
-    /// run must not reach outside this computer (issue #8).
+    /// run must not reach outside this computer.
     #[cfg(feature = "fake-phone")]
     fn pretend(fake_google: Option<&str>) -> Res<Self> {
         let Some(at) = fake_google else {
@@ -1003,9 +1003,8 @@ impl Pieces {
             Err(RecvTimeoutError::Timeout) => Piece::Silent,
             // A reader that panics (or otherwise dies) drops the sender
             // without an empty piece: that is an internal error, not the
-            // end of the body (issue #8). Size and hash checks still catch
-            // a short file if a front end treated it as End; here we say
-            // the truth instead.
+            // end of the body. Size and hash checks still catch a short file
+            // if a front end treated it as End; here we say the truth instead.
             Err(RecvTimeoutError::Disconnected) => {
                 Piece::Broke("the download's reader ended unexpectedly".into())
             }
@@ -1895,8 +1894,8 @@ fn run() -> Res<bool> {
             options.write = write;
             return match (*command, serial, fake) {
                 ("flow", None, Some(scenario)) => {
-                    // A pretend run must not reach outside this computer
-                    // (issue #8): refuse --proxy before any network call
+                    // A pretend run must not reach outside this computer:
+                    // refuse --proxy before any network call
                     if proxy.is_some() {
                         return Err(
                             "--proxy is for a real download only: a pretend run never reaches outside this computer"
@@ -1957,7 +1956,7 @@ mod proxy_agent_tests {
     use std::time::Duration;
 
     /// A named `--proxy` still reaches the HTTP client on a real download
-    /// path (issue #8 removed that check from pretend runs).
+    /// path.
     #[test]
     fn a_named_proxy_is_used_by_the_http_client() {
         let heard = Arc::new(Mutex::new(Vec::new()));

@@ -203,7 +203,7 @@ impl Args {
                     .into(),
             );
         }
-        // A pretend run must not reach outside this computer (issue #8)
+        // A pretend run must not reach outside this computer
         #[cfg(feature = "fake-phone")]
         if out.fake_phone.is_some() && out.proxy.is_some() {
             return Err(
@@ -1861,7 +1861,7 @@ mod tests {
         assert!(Args::parse(&["--proxy", "socks5://127.0.0.1:8080"]).is_err());
         #[cfg(feature = "fake-phone")]
         {
-            // A pretend run must not take --proxy (issue #8)
+            // A pretend run must not take --proxy
             let why = Args::parse(&["--fake-phone", "ready", "--proxy", "http://127.0.0.1:8080"])
                 .expect_err("proxy with pretend phone");
             assert!(why.contains("--proxy is for a real download only"), "{why}");

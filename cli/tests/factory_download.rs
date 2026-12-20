@@ -782,8 +782,7 @@ fn a_proxy_named_in_the_environment_is_not_used_and_proxy_is_refused_in_a_preten
     }
 
     // Named on the command line with a pretend phone: refused before any
-    // network call (issue #8). The stand-in and the listening proxy hear
-    // nothing.
+    // network call. The stand-in and the listening proxy hear nothing.
     let work = work("proxy-refused-pretend");
     let body = file.clone();
     let google = StandIn::start(move |_, _| Reply::whole(&body));
@@ -835,7 +834,8 @@ fn a_proxy_named_in_the_environment_is_not_used_and_proxy_is_refused_in_a_preten
     );
 
     // Only an HTTP proxy, with a host; refused from the arguments alone on
-    // install (a pretend run refuses --proxy after the value is parsed)
+    // install (without --dry-run, so a regression stops for the missing mode
+    // before touching USB)
     for bad in [
         "",
         "proxy.example",
@@ -844,15 +844,7 @@ fn a_proxy_named_in_the_environment_is_not_used_and_proxy_is_refused_in_a_preten
         "http://",
     ] {
         let (code, out, err) = run_with(
-            &[
-                "install",
-                dir,
-                "--serial",
-                "SERIAL",
-                "--dry-run",
-                "--proxy",
-                bad,
-            ],
+            &["install", dir, "--serial", "SERIAL", "--proxy", bad],
             "",
             &[],
         );

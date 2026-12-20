@@ -90,7 +90,7 @@ pub struct FetchResponse<'a> {
 
 /// Told when a `Range` was asked for and the server answered `200` with the
 /// whole file: the bytes kept earlier are dropped and the download starts
-/// again. Front ends say this to the owner (issue #8).
+/// again. The command-line tool prints this to the owner.
 pub const RANGE_IGNORED: &str = "Google's server sent the whole file instead of only the rest that was asked for. The bytes kept earlier are dropped, and the download starts from the beginning.";
 
 /// What the front end does with an answer.
@@ -101,8 +101,8 @@ pub enum FetchNext {
     /// The body follows: feed it to [`FactoryDownload::body`]. `at`: where
     /// its first byte belongs in the file. `restarted`: a `Range` was asked
     /// for and the server answered `200` with the whole file, so what was
-    /// kept is dropped and the download starts from 0; front ends tell the
-    /// owner [`RANGE_IGNORED`].
+    /// kept is dropped and the download starts from 0; the command-line tool
+    /// says [`RANGE_IGNORED`].
     Body { at: u64, restarted: bool },
     /// Read no body. [`crate::flow::Flow::factory_download_done`] says why.
     End,
@@ -304,7 +304,7 @@ impl FactoryDownload {
                 }
                 // The whole file, whatever was asked for: what was kept is
                 // dropped, and so is its part of the hash. Say so when a
-                // Range was asked for (issue #8).
+                // Range was asked for.
                 let restarted = self.kept > 0;
                 self.kept = 0;
                 self.hasher = StreamHasher::new();
