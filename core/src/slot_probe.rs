@@ -125,6 +125,17 @@ pub(crate) fn slot_b_reads_as_started(flags: &[(String, String)]) -> bool {
     !(get("slot-unbootable:b") == Some("yes") || get("slot-successful:b") == Some("no"))
 }
 
+/// The non-empty value of `slot-successful:b` among `getvar:all`'s slot flags,
+/// if the bootloader reported one. Used by the reinstall guard when a device
+/// descriptor sets `BOOT_SUCCESS_MARK=yes`.
+pub(crate) fn slot_b_successful(flags: &[(String, String)]) -> Option<&str> {
+    flags
+        .iter()
+        .find(|(n, _)| n == "slot-successful:b")
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.is_empty())
+}
+
 /// What the front end saw after a restart it was asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Restart {

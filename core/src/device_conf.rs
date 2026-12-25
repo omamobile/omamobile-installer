@@ -82,6 +82,23 @@ impl DeviceConf {
         }
     }
 
+    /// `BOOT_SUCCESS_MARK`: whether this device's package enables
+    /// `omamobile-boot-success`, which marks the slot the phone started
+    /// successful. Off (`no`) unless the descriptor says `yes`; anything
+    /// else is refused. When `yes`, a reinstall on slot B needs
+    /// `slot-successful:b` to read `yes` to pass without the owner's
+    /// statement about the other bootloader slot (docs/DESIGN.md §6,
+    /// "A reinstall from slot B").
+    pub fn boot_success_mark(&self) -> Result<bool> {
+        match self.get("BOOT_SUCCESS_MARK") {
+            None | Some("no") => Ok(false),
+            Some("yes") => Ok(true),
+            Some(other) => Err(Error::DeviceConf(format!(
+                "BOOT_SUCCESS_MARK is yes or no, not {other}"
+            ))),
+        }
+    }
+
     /// `INSTALL_SLOT` and `INSTALL_ACTIVE_SLOTS` (Omamobile's
     /// ACTIVE-SLOT-PLAN §7, step 6): which slot a release install writes.
     /// `None`: slot B (`INSTALL_SLOT` absent or `b`), manifest format 1.

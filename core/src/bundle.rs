@@ -41,6 +41,12 @@ pub struct DeviceRules {
     /// bootloader version by switching slots. Parsed and carried; nothing in
     /// this version acts on it.
     pub bootloader_slot_probe: bool,
+    /// `BOOT_SUCCESS_MARK=yes`: the device package enables
+    /// `omamobile-boot-success`, so a reinstall on slot B needs
+    /// `slot-successful:b` to read `yes` to pass without the owner's
+    /// statement about the other bootloader slot. Default `false` (`no` or
+    /// absent), leaving devices without a marker unchanged.
+    pub boot_success_mark: bool,
     /// `INSTALL_KEYS_FASTBOOT`: how this phone's keys reach Fastboot Mode, as
     /// a phrase that ends a sentence.
     pub keys_fastboot: Option<String>,
@@ -145,6 +151,7 @@ pub fn verify_release(files: &ReleaseFiles<'_>, trusted: &TrustedKeys) -> Result
     manifest.check_descriptor(&conf)?;
     let rules = DeviceRules {
         bootloader_slot_probe: conf.bootloader_slot_probe()?,
+        boot_success_mark: conf.boot_success_mark()?,
         keys_fastboot: conf
             .get("INSTALL_KEYS_FASTBOOT")
             .filter(|k| !k.is_empty())

@@ -219,6 +219,10 @@ struct RawInstall {
     // the rule can be installed by this version (docs/DESIGN.md).
     #[serde(default)]
     bootloader_slot_probe: Option<bool>,
+    // Optional format-1 key matching the descriptor's `BOOT_SUCCESS_MARK`:
+    // when stated, it must agree with `device.conf`.
+    #[serde(default)]
+    boot_success_mark: Option<bool>,
     #[serde(default)]
     #[allow(dead_code)] // documentation for people; the rules are in code
     never: Vec<String>,
@@ -340,6 +344,9 @@ pub struct Manifest {
     /// `install.bootloader_slot_probe`, when the manifest states it. It must
     /// agree with the descriptor's `BOOTLOADER_SLOT_PROBE`.
     pub bootloader_slot_probe: Option<bool>,
+    /// `install.boot_success_mark`, when the manifest states it. It must
+    /// agree with the descriptor's `BOOT_SUCCESS_MARK`.
+    pub boot_success_mark: Option<bool>,
     /// `install_link.protocol`: the release's root image offers the install
     /// link at its first start, speaking this protocol. `None`: it does not,
     /// and an install ends at the restart, as before the link existed.
@@ -441,6 +448,9 @@ impl Manifest {
             }
             if i.bootloader_slot_probe.is_some() {
                 return err("format 2 has no bootloader_slot_probe: it switches no slot");
+            }
+            if i.boot_success_mark.is_some() {
+                return err("format 2 has no boot_success_mark: it switches no slot");
             }
             if i.slot.as_deref() != Some("active") {
                 return err("format 2 must say install.slot \"active\"");
@@ -735,6 +745,7 @@ impl Manifest {
             allowlist: allow,
             boot_writes,
             bootloader_slot_probe: i.bootloader_slot_probe,
+            boot_success_mark: i.boot_success_mark,
             install_link,
             root_image: RootImage {
                 name: r.name,
@@ -808,6 +819,20 @@ impl Manifest {
             return bad(format!(
                 "BOOTLOADER_SLOT_PROBE ({}) is not manifest.json's install.bootloader_slot_probe",
                 if probe { "yes" } else { "no or unset" }
+            ));
+        }
+        let boot_success_mark = conf.boot_success_mark()?;
+        if self
+            .boot_success_mark
+            .is_some_and(|m| m != boot_success_mark)
+        {
+            return bad(format!(
+                "BOOT_SUCCESS_MARK ({}) is not manifest.json's install.boot_success_mark",
+                if boot_success_mark {
+                    "yes"
+                } else {
+                    "no or unset"
+                }
             ));
         }
         let images = conf.list("BOOT_IMAGES");

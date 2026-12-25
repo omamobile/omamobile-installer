@@ -932,3 +932,73 @@ fn a_session_takes_slot_bs_version_on_a_reinstall_from_slot_b_and_nowhere_else()
     .unwrap();
     assert_eq!(phone.written(), OURS);
 }
+
+#[test]
+fn a_session_enforces_boot_success_mark_on_slot_b_reinstall() {
+    // Independent session gate check: when BOOT_SUCCESS_MARK=yes, Session::connect
+    // requires slot-successful:b=yes for a slot B reinstall unless the owner
+    // stated the matching bootloader version.
+    let bundle = TestBundle::build(|_| {}, |c| format!("{c}BOOT_SUCCESS_MARK=yes\n"));
+    let release = bundle.verify().unwrap();
+    let phone_with = |flag: Option<&str>| {
+        let phone = FakePhone::new("cheetah");
+        phone.edit(|s| {
+            s.vars.insert("current-slot".into(), "b".into());
+            if let Some(v) = flag {
+                s.vars.insert("slot-successful:b".into(), v.into());
+            }
+        });
+        phone
+    };
+    let reinstall = PhoneOptions {
+        reinstall: true,
+        ..Default::default()
+    };
+
+    // slot-successful:b=yes passes
+    let phone = phone_with(Some("yes"));
+    let log = block_on(dry_install(&bundle, &release, &phone, reinstall.clone())).unwrap();
+    assert!(log
+        .iter()
+        .any(|l| l.starts_with("bootloader: slot b's, which the phone runs")));
+    assert!(phone.written().is_empty());
+
+    // slot-successful:b=no is refused before any write
+    let phone = phone_with(Some("no"));
+    let err = block_on(Session::connect(
+        phone.clone(),
+        &release,
+        SERIAL,
+        reinstall.clone(),
+    ))
+    .unwrap_err();
+    assert!(
+        matches!(&err, Error::Phone(why) if why.contains("slot-successful:b reads 'no'")),
+        "{err}"
+    );
+    assert!(phone.written().is_empty());
+
+    // slot-successful:b missing is refused with 'not reported' before any write
+    let phone = phone_with(None);
+    let err = block_on(Session::connect(phone.clone(), &release, SERIAL, reinstall)).unwrap_err();
+    assert!(
+        matches!(&err, Error::Phone(why) if why.contains("slot-successful:b reads 'not reported'")),
+        "{err}"
+    );
+    assert!(phone.written().is_empty());
+
+    // Matching bootloader_slots_confirmed passes on the owner's word
+    let phone = phone_with(Some("no"));
+    block_on(dry_install(
+        &bundle,
+        &release,
+        &phone,
+        PhoneOptions {
+            reinstall: true,
+            bootloader_slots_confirmed: Some("fake-1.0".into()),
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    assert!(phone.written().is_empty());
+}

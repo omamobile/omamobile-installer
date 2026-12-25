@@ -383,3 +383,65 @@ fn a_format_2_manifest_writes_the_five_boot_images_and_userdata_and_nothing_else
         );
     }
 }
+
+#[test]
+fn boot_success_mark_descriptor_and_manifest_rules() {
+    // Absent or no -> false; yes -> true; anything else is refused
+    let base = String::from_utf8(PUBLISHED_CONF.to_vec()).unwrap();
+    let conf_default = DeviceConf::parse(base.as_bytes()).unwrap();
+    assert!(!conf_default.boot_success_mark().unwrap());
+
+    let conf_no = DeviceConf::parse(format!("{base}BOOT_SUCCESS_MARK=no\n").as_bytes()).unwrap();
+    assert!(!conf_no.boot_success_mark().unwrap());
+
+    let conf_yes = DeviceConf::parse(format!("{base}BOOT_SUCCESS_MARK=yes\n").as_bytes()).unwrap();
+    assert!(conf_yes.boot_success_mark().unwrap());
+
+    let conf_bad =
+        DeviceConf::parse(format!("{base}BOOT_SUCCESS_MARK=maybe\n").as_bytes()).unwrap();
+    let err = conf_bad.boot_success_mark().unwrap_err().to_string();
+    assert!(
+        err.contains("BOOT_SUCCESS_MARK is yes or no, not maybe"),
+        "{err}"
+    );
+
+    // Format-1 manifest with install.boot_success_mark absent accepts either
+    // descriptor value; when stated in manifest.json it must agree with device.conf
+    let m_unset = Manifest::parse(PUBLISHED).unwrap();
+    assert_eq!(m_unset.boot_success_mark, None);
+    m_unset.check_descriptor(&conf_default).unwrap();
+    m_unset.check_descriptor(&conf_no).unwrap();
+    m_unset.check_descriptor(&conf_yes).unwrap();
+    assert!(m_unset.check_descriptor(&conf_bad).is_err());
+
+    let m_true = changed(|m| {
+        m["install"]["boot_success_mark"] = json!(true);
+    })
+    .unwrap();
+    assert_eq!(m_true.boot_success_mark, Some(true));
+    m_true.check_descriptor(&conf_yes).unwrap();
+    let mismatch = m_true
+        .check_descriptor(&conf_default)
+        .unwrap_err()
+        .to_string();
+    assert!(mismatch.contains("BOOT_SUCCESS_MARK"), "{mismatch}");
+    assert!(m_true.check_descriptor(&conf_no).is_err());
+
+    let m_false = changed(|m| {
+        m["install"]["boot_success_mark"] = json!(false);
+    })
+    .unwrap();
+    assert_eq!(m_false.boot_success_mark, Some(false));
+    m_false.check_descriptor(&conf_default).unwrap();
+    m_false.check_descriptor(&conf_no).unwrap();
+    assert!(m_false.check_descriptor(&conf_yes).is_err());
+
+    // Format 2 switches no slot, so install.boot_success_mark is refused there
+    refused(
+        |m| {
+            as_format_2(m);
+            m["install"]["boot_success_mark"] = json!(true);
+        },
+        "boot_success_mark",
+    );
+}

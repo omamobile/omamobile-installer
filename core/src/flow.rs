@@ -99,7 +99,8 @@ use crate::hash::StreamHasher;
 use crate::manifest::Slot;
 use crate::signature::TrustedKeys;
 use crate::slot_probe::{
-    slot_b_reads_as_started, Active, MeasuredSlot, ProbeEnd, ProbeRecord, ProbeTrouble, SlotProbe,
+    slot_b_reads_as_started, slot_b_successful, Active, MeasuredSlot, ProbeEnd, ProbeRecord,
+    ProbeTrouble, SlotProbe,
 };
 use crate::{Error, Result};
 use serde::Serialize;
@@ -2395,6 +2396,12 @@ impl Flow {
                 return Judged::Stopped;
             }
             self.slot_b_bootloader_in_use = false;
+            let boot_success_mark = self
+                .release
+                .as_ref()
+                .is_some_and(|r| r.rules().boot_success_mark);
+            let slot_b_marked =
+                !boot_success_mark || slot_b_successful(&report.slot_flags) == Some("yes");
             let stated_other = self
                 .options
                 .bootloader_slots_match
@@ -2441,9 +2448,11 @@ impl Flow {
                 // A reinstall on a phone that runs from slot B: the version it
                 // tells is the copy it runs, slot B's, which is the one an
                 // install from slot B starts with, and the install switches no
-                // slot (decided by the maintainer on 2026-11-13). Nobody's word
-                // about slot A is needed, and none is taken.
-                None if on_slot_b && self.options.reinstall => {
+                // slot (decided by the maintainer on 2026-11-13, narrowed for
+                // omamobile#1319/#1320 on devices with BOOT_SUCCESS_MARK=yes so
+                // slot-successful:b must read yes). Nobody's word about slot A
+                // is needed, and none is taken.
+                None if on_slot_b && self.options.reinstall && slot_b_marked => {
                     self.slot_b_bootloader_in_use = true;
                 }
                 None if self.options.bootloader_slots_match.is_some() => {
@@ -2650,11 +2659,35 @@ impl Flow {
     /// done.
     fn stop_slots_unknown(&mut self, report: &PhoneReport) {
         let (_, codename) = self.names();
+        let boot_success_mark = self
+            .release
+            .as_ref()
+            .is_some_and(|r| r.rules().boot_success_mark);
         let probe_declared = self
             .release
             .as_ref()
             .is_some_and(|r| r.rules().bootloader_slot_probe)
             && SLOT_PROBE_DEVICES.contains(&codename.as_str());
+        if report.current_slot == "b" && self.options.reinstall && boot_success_mark {
+            let flag = slot_b_successful(&report.slot_flags).unwrap_or("not reported");
+            self.stop(
+                StopKind::BootloaderSlotsUnknown { probe_declared },
+                Retry::StopsAgain,
+                "The installer can't check the phone's second bootloader copy",
+                vec![
+                    format!(
+                        "The phone keeps two copies of its system (slot A and slot B), each with its own bootloader. This phone only tells the version of the copy in use ({}), and slot B reads successful '{flag}' (not 'yes').",
+                        report.bootloader
+                    ),
+                    "Omamobile on this phone marks slot B once it has started, so slot B most likely has not started a system since it was last flashed or set active (for example after \"fastboot --set-active=b\", or a reinstall that stopped partway). A phone whose bootloader is older than the one Omamobile can mark also reads this way (for example a Pixel 7a still on the Android 15 bootloader, whose devinfo is version 3.11 rather than 3.15).".into(),
+                    "Without that mark, the installer cannot tell whether slot B's bootloader matches slot A's, and a reinstall does not switch slots to measure it.".into(),
+                    format!(
+                        "If Android is on slot A and slot B has not run Omamobile, switch back to slot A (\"fastboot --set-active=a\", then \"fastboot reboot-bootloader\") and start again. If slot B already holds Omamobile, don't switch slots to read it: use a version already read from both slots (for example the one confirmed at the first install) on the command line, or ask at {ISSUES}"
+                    ),
+                ],
+            );
+            return;
+        }
         let why = if !probe_declared {
             "Reading the other copy's version means making that copy the active one, restarting into it and switching back. The installer does not do that to this phone model yet.".to_string()
         } else if report.current_slot == "a" && slot_b_reads_as_started(&report.slot_flags) {

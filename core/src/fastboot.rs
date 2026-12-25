@@ -993,14 +993,14 @@ impl<T: Transport> Session<T> {
                     .push(format!("before the writes: {}", slot_flags_line(&all)));
                 target
             } else {
-                Self::slot_b_checks(
+                slot_check_skipped = Self::slot_b_checks(
                     &mut client,
                     &options,
                     expected,
                     &current_slot,
                     &bootloader,
+                    release.rules().boot_success_mark,
                     dry_run,
-                    &mut slot_check_skipped,
                 )
                 .await?;
                 Slot::B
@@ -1115,13 +1115,17 @@ impl<T: Transport> Session<T> {
         expected: &PhoneId,
         current_slot: &str,
         bootloader: &str,
+        boot_success_mark: bool,
         dry_run: bool,
-        slot_check_skipped: &mut bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let current_slot = current_slot.to_string();
         let bootloader = bootloader.to_string();
+        let mut slot_check_skipped = false;
         // Setting slot B active runs slot B's bootloader: both must match.
         let all = client.getvar_all().await?;
+        let slot_flags = crate::slot_probe::SlotReading::flags_of(&all);
+        let slot_b_success = crate::slot_probe::slot_b_successful(&slot_flags);
+        let slot_b_marked = !boot_success_mark || slot_b_success == Some("yes");
         let per_slot = |slot: char| slot_bootloader(&all, slot);
         match (per_slot('a'), per_slot('b'), &options.bootloader_slots_confirmed) {
             (Some(a), Some(b), _) if a == b => {}
@@ -1130,8 +1134,10 @@ impl<T: Transport> Session<T> {
             // A reinstall on a phone that runs from slot B: the version it
             // tells is slot B's own, the bootloader an install that stays on
             // slot B starts with. Slot A's is not needed (the maintainer's
-            // decision of 2026-11-13)
-            _ if current_slot == "b" && options.reinstall => {
+            // decision of 2026-11-13, narrowed for omamobile#1319/#1320 on
+            // devices with BOOT_SUCCESS_MARK=yes so slot-successful:b must
+            // read yes).
+            _ if current_slot == "b" && options.reinstall && slot_b_marked => {
                 client.log.push("bootloader: slot b's, which the phone runs (a reinstall); no slot is switched".into());
             }
             (_, _, Some(_)) => {}
@@ -1147,15 +1153,21 @@ impl<T: Transport> Session<T> {
             }
             // Only the unknown case, and only in a dry run (checked above too)
             _ if options.maintainer_skip_bootloader_slot_check && dry_run => {
-                *slot_check_skipped = true;
+                slot_check_skipped = true;
                 client.log.push("skipped: the bootloader-slot check (maintainer override, dry run only)".into());
+            }
+            _ if current_slot == "b" && options.reinstall && boot_success_mark => {
+                let shown = slot_b_success.unwrap_or("not reported");
+                return Err(Error::Phone(format!(
+                    "the phone only reports slot b's bootloader ({bootloader}), and slot-successful:b reads '{shown}' (not 'yes'); the other slot must be checked and confirmed"
+                )));
             }
             _ => return Err(Error::Phone(format!("the phone only reports slot {current_slot}'s bootloader ({bootloader}); the other slot must be checked and confirmed"))),
         }
         if current_slot == "b" && !options.reinstall {
             return Err(Error::Phone("the phone runs from slot b. If stock Android is there, installing would overwrite it; if it is Omamobile, say so (reinstall)".into()));
         }
-        Ok(())
+        Ok(slot_check_skipped)
     }
 
     /// The owner's answers for this release's root image, before `userdata`
