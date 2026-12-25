@@ -2050,3 +2050,128 @@ fn a_key_that_is_not_one_public_key_line_or_an_image_with_a_footer_writes_nothin
     );
     nothing_written(&phone);
 }
+
+#[test]
+fn a_reinstall_from_slot_b_with_boot_success_mark_requires_slot_b_successful_yes() {
+    let with_flag = |flag: Option<&str>| {
+        let phone = slot_b_one_slot();
+        if let Some(v) = flag {
+            phone.edit(|s| {
+                s.vars.insert("slot-successful:b".into(), v.into());
+            });
+        }
+        phone
+    };
+
+    // Without BOOT_SUCCESS_MARK (absent or no: Pixel 8 Pro / 9a), reinstall
+    // on slot B passes whether slot-successful:b is yes, no, or missing
+    for conf_line in ["", "BOOT_SUCCESS_MARK=no\n"] {
+        let bundle = TestBundle::build(|_| {}, |c| format!("{c}{conf_line}"));
+        for flag in [Some("yes"), Some("no"), None] {
+            let phone = with_flag(flag);
+            let flow = run(&bundle, &phone, reinstalling());
+            assert_eq!(
+                flow.screen().state,
+                "installed",
+                "conf={conf_line:?} flag={flag:?}: {:?}",
+                flow.step()
+            );
+            holds_the_release(&bundle, &phone);
+            only_our_commands(&phone);
+        }
+    }
+
+    // With BOOT_SUCCESS_MARK=yes (and agreeing manifest.json field):
+    let bundle = TestBundle::build(
+        |m| {
+            m["install"]["boot_success_mark"] = json!(true);
+        },
+        |c| format!("{c}BOOT_SUCCESS_MARK=yes\n"),
+    );
+
+    // 1. slot-successful:b=yes passes reinstall (up-front or answered via slot-b question)
+    let phone = with_flag(Some("yes"));
+    let flow = run(&bundle, &phone, reinstalling());
+    assert_eq!(flow.screen().state, "installed", "{:?}", flow.step());
+    assert_eq!(flow.screen().notice, None);
+    holds_the_release(&bundle, &phone);
+
+    let phone = with_flag(Some("yes"));
+    let mut flow = Flow::begin(&bundle.files(), bundle.index(), &bundle.trusted(), asking());
+    drive(&mut flow, &bundle, &phone, "cheetah", "slot-b");
+    assert_eq!(flow.screen().state, "slot-b");
+    flow.answer_slot_b(SlotBHolds::OmarchyMobile).unwrap();
+    drive(&mut flow, &bundle, &phone, "cheetah", "");
+    assert_eq!(flow.screen().state, "installed", "{:?}", flow.step());
+    holds_the_release(&bundle, &phone);
+
+    // 2. slot-successful:b=no stops at bootloader-slots-unknown before any write,
+    //    with the refined wording (no slot-switch-to-read advice, no CLI flag leaked)
+    let phone = with_flag(Some("no"));
+    let flow = run(&bundle, &phone, reinstalling());
+    assert_eq!(stop(&flow).id(), "bootloader-slots-unknown");
+    assert_eq!(stop(&flow).retry, Retry::StopsAgain);
+    let body = flow.screen().body.join(" ");
+    assert!(body.contains("slot B reads successful 'no'"), "{body}");
+    assert!(body.contains("most likely has not started"), "{body}");
+    assert!(body.contains("3.11"), "{body}");
+    assert!(body.contains("3.15"), "{body}");
+    assert!(body.contains("fastboot --set-active=a"), "{body}");
+    assert!(body.contains("don't switch slots to read it"), "{body}");
+    assert!(
+        !body.contains("slots-match"),
+        "never hand out CLI override in core stop text: {body}"
+    );
+    assert!(phone.log().iter().all(|c| c.starts_with("getvar:")));
+    nothing_written(&phone);
+
+    // Asking front end (desktop app): answering Omamobile on slot-successful:b=no stops too
+    let phone = with_flag(Some("no"));
+    let mut flow = Flow::begin(&bundle.files(), bundle.index(), &bundle.trusted(), asking());
+    drive(&mut flow, &bundle, &phone, "cheetah", "slot-b");
+    flow.answer_slot_b(SlotBHolds::OmarchyMobile).unwrap();
+    assert_eq!(stop(&flow).id(), "bootloader-slots-unknown");
+    nothing_written(&phone);
+
+    // 3. slot-successful:b missing stops with 'not reported' and zero writes
+    let phone = with_flag(None);
+    let flow = run(&bundle, &phone, reinstalling());
+    assert_eq!(stop(&flow).id(), "bootloader-slots-unknown");
+    let body = flow.screen().body.join(" ");
+    assert!(
+        body.contains("slot B reads successful 'not reported'"),
+        "{body}"
+    );
+    assert!(phone.log().iter().all(|c| c.starts_with("getvar:")));
+    nothing_written(&phone);
+
+    // 4. --bootloader-slots-match (install CLI only) lets an unmarked slot B through
+    //    on the owner's word when matching, and stops first when differing
+    let phone = with_flag(Some("no"));
+    let flow = run(
+        &bundle,
+        &phone,
+        FlowOptions {
+            reinstall: true,
+            ..stating("fake-1.0")
+        },
+    );
+    assert_eq!(flow.screen().state, "installed", "{:?}", flow.step());
+    assert_eq!(
+        flow.screen().notice.as_deref(),
+        Some(SLOTS_ON_THE_OWNERS_WORD)
+    );
+    holds_the_release(&bundle, &phone);
+
+    let phone = with_flag(Some("no"));
+    let flow = run(
+        &bundle,
+        &phone,
+        FlowOptions {
+            reinstall: true,
+            ..stating("fake-0.9")
+        },
+    );
+    assert_eq!(stop(&flow).id(), "bootloader-slots-stated-other");
+    nothing_written(&phone);
+}
