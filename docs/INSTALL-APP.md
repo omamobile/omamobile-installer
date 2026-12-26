@@ -1,20 +1,22 @@
 # Installing the Omamobile installer on your computer
 
-**Not published yet.** No download of the installer exists until the maintainer has run the checks in [GO-LIVE.md](GO-LIVE.md) and published the first release. Until then, this page says how it will work; the [command-line installer](https://github.com/derekross/omamobile#quick-start) is the way to install today.
+The installer is a desktop app. It puts Omamobile back on a phone that already runs it, with the phone plugged into this computer by a USB cable. **Installing erases the phone.** The app says so, and writes nothing until you have typed your phone's codename.
 
-The installer is a desktop app, "Omamobile Installer". It walks you through putting Omamobile on your phone, which is plugged into this computer with a USB cable. **Installing erases the phone.** The app says so, and writes nothing until you have typed your phone's codename.
+- **It only reinstalls.** It is for a Pixel 7 Pro that already runs Omamobile. On a phone that still runs stock Android it stops at the bootloader check and writes nothing. For a first install, use the [guided install](https://github.com/omamobile/omamobile/blob/main/docs/INSTALL.md#the-guided-install) in a terminal.
+- **To install, start it from a terminal** ([Reinstall a phone](#reinstall-a-phone)). Opened from the app launcher it does a dry run: it shows the steps and writes nothing.
+- **It still has the project's old name.** [v0.1.0](https://github.com/omamobile/omamobile-installer/releases/tag/v0.1.0), the first release, calls itself "Omarchy Mobile Installer".
 
 It runs on Linux on a 64-bit PC (x86_64). Windows and macOS are not supported.
 
 ## Get the files
 
-On the installer's [Releases page](https://github.com/derekross/omamobile-installer/releases), the newest release has:
+On the installer's [Releases page](https://github.com/omamobile/omamobile-installer/releases), the newest release has these files; for v0.1.0:
 
 | File | For |
 | --- | --- |
-| `omainstall-X.Y.Z-1-x86_64.pkg.tar.zst` | Omarchy and Arch Linux |
-| `omainstall-vX.Y.Z-x86_64.AppImage` | Other Linux distributions (Ubuntu 22.04 or newer, Debian 12 or newer, Fedora, and others from 2022 on) |
-| `omamobile-installer-web-vX.Y.Z.tar.gz` | The web page's files, for omamobile.org; you don't need it |
+| `omainstall-0.1.0-1-x86_64.pkg.tar.zst` | Omarchy and Arch Linux |
+| `omainstall-v0.1.0-x86_64.AppImage` | Other Linux distributions (Ubuntu 22.04 or newer, Debian 12 or newer, Fedora, and others from 2022 on) |
+| `omamobile-installer-web-v0.1.0.tar.gz` | The web page's files, for omamobile.org; you don't need it |
 | `SHA256SUMS` | The checksum of each file |
 
 Download the one for your computer and `SHA256SUMS` into the same folder. Then open a terminal in that folder and check the download:
@@ -28,10 +30,10 @@ It must print `OK` after your file's name. If it prints `FAILED`, delete the fil
 ## Omarchy and Arch Linux: the package
 
 ```sh
-sudo pacman -U ./omainstall-X.Y.Z-1-x86_64.pkg.tar.zst
+sudo pacman -U ./omainstall-0.1.0-1-x86_64.pkg.tar.zst
 ```
 
-Type your password when asked. pacman installs everything the app needs along with it. Then open **Omamobile Installer** from the app launcher (on Omarchy: Super + Space, then type "installer").
+Type your password when asked. pacman installs everything the app needs along with it. The app launcher then has **Omarchy Mobile Installer** (on Omarchy: Super + Space, then type "installer"). Opened there, it only does a dry run.
 
 To remove it later: `sudo pacman -R omainstall`.
 
@@ -42,11 +44,11 @@ An AppImage is one file that holds the app and what it needs to draw its window,
 1. Make it runnable and start it:
 
    ```sh
-   chmod +x omainstall-vX.Y.Z-x86_64.AppImage
-   ./omainstall-vX.Y.Z-x86_64.AppImage
+   chmod +x omainstall-v0.1.0-x86_64.AppImage
+   ./omainstall-v0.1.0-x86_64.AppImage
    ```
 
-   If it says something about FUSE, install your distribution's FUSE 2 library (Ubuntu 22.04: `sudo apt install libfuse2`; Ubuntu 24.04: `sudo apt install libfuse2t64`; Fedora: `sudo dnf install fuse-libs`), or start it with `./omainstall-vX.Y.Z-x86_64.AppImage --appimage-extract-and-run`.
+   If it says something about FUSE, install your distribution's FUSE 2 library (Ubuntu 22.04: `sudo apt install libfuse2`; Ubuntu 24.04: `sudo apt install libfuse2t64`; Fedora: `sudo dnf install fuse-libs`), or start it with `./omainstall-v0.1.0-x86_64.AppImage --appimage-extract-and-run`.
 
 2. Install the tools the install uses after it has written the phone. The app runs Omamobile's own setup scripts, which unpack the firmware from Google's factory image and talk to the phone over SSH. They need these commands: `bash`, `python3`, `ssh` and `ssh-keygen`, `unzip`, `lpunpack` and `simg2img`, `fsck.erofs`, `debugfs`, `readelf`, `lz4`, `zstd` and `cpio`.
 
@@ -58,6 +60,20 @@ An AppImage is one file that holds the app and what it needs to draw its window,
 3. Let the app reach the phone over USB. A current distribution (systemd 262 or newer) already lets you open a phone in Fastboot Mode. On an older one, copy [platform/linux/70-omamobile-fastboot.rules](../platform/linux/70-omamobile-fastboot.rules) into `/etc/udev/rules.d/`, then run `sudo udevadm control --reload` and unplug and replug the phone.
 
 To remove it later, delete the AppImage file.
+
+## Reinstall a phone
+
+1. Back up what you want to keep: this erases the phone.
+2. Download an Omamobile release, 2026.11.15 or later, and unpack it, as [step 2 of the install guide](https://github.com/omamobile/omamobile/blob/main/docs/INSTALL.md#2-check-the-release) says. You get a folder named `omamobile-cheetah-<version>`.
+3. Put the phone in Fastboot Mode and connect it: turn it off, then hold Volume Down and Power until "Fastboot Mode" appears.
+4. In a terminal, in the folder that holds the release's folder, start the app with `--write`:
+
+   ```sh
+   omainstall open --write --reinstall omamobile-cheetah-<version>
+   ```
+
+   With the AppImage, start it with `./omainstall-v0.1.0-x86_64.AppImage` instead of `omainstall`. The top of the window says "Install".
+5. Follow the window. It lists what it will write, and waits for you to type `cheetah` before it writes anything.
 
 ## What the app leaves on your computer
 
@@ -71,4 +87,4 @@ Keep the radio backup: it is the only copy of your phone's own calibration and r
 
 ## From a browser instead
 
-A web page version runs at omamobile.org once it is switched on, in Chrome, Edge and other Chromium-based browsers. For now it checks the phone and the release and shows what an install would write, but it does not write to the phone.
+The web page at [omamobile.org/install/web/app/](https://omamobile.org/install/web/app/) runs in Chrome, Edge and other Chromium-based browsers. It checks: it downloads and verifies the release, looks at the phone over USB and runs a dry run that shows what an install would write. It does not write to the phone. It needs the same release, 2026.11.15 or later.
