@@ -148,7 +148,7 @@ fn a_locked_phone_is_shown_the_command_and_sent_nothing() {
     };
     assert!(at("==> Unlock the bootloader") < at("    !!  This version of the installer cannot"));
     assert!(at("    !!  This version of the installer cannot") < at("fastboot flashing unlock"));
-    assert!(flat(&out).contains("!! This version of the installer cannot install Omarchy Mobile yet. It only checks the phone and lists what an install would write. Unlocking the bootloader erases the phone, and there is no reason to unlock it for this version: do not unlock the phone for it."));
+    assert!(flat(&out).contains("!! This version of the installer cannot install Omamobile yet. It only checks the phone and lists what an install would write. Unlocking the bootloader erases the phone, and there is no reason to unlock it for this version: do not unlock the phone for it."));
     // The phone was asked whether it would take the command, and said yes
     assert!(flat(&out).contains("The phone says that \"OEM unlocking\" is already switched on"));
     assert!(!flat(&out).contains("Developer options"));
@@ -262,12 +262,12 @@ fn each_stop_ends_the_tool_with_the_cores_words() {
         ),
         (
             "untested-build",
-            "This phone's Android build has not been tested with Omarchy Mobile yet",
+            "This phone's Android build has not been tested with Omamobile yet",
             "will stop here again",
         ),
         (
             "untested-old-build",
-            "This phone's Android build hasn't been tested with Omarchy Mobile",
+            "This phone's Android build hasn't been tested with Omamobile",
             "once that is done",
         ),
     ] {
@@ -286,7 +286,7 @@ fn each_stop_ends_the_tool_with_the_cores_words() {
     let out = flat(&out);
     assert!(out.contains("Nothing you can install today changes that."));
     assert!(out.contains("What you can do is wait"));
-    assert!(out.contains("https://github.com/derekross/omarchy-mobile/issues"));
+    assert!(out.contains("https://github.com/derekross/omamobile/issues"));
     assert!(!out.contains("System update") && !out.contains("install it"));
     // Not tested, and a newer build is: updating Android to it is the advice
     let (_, out, _) = flow("untested-old-build", &[], "yes\n");
@@ -354,7 +354,7 @@ fn with_write_and_the_typed_codename_the_tool_writes_slot_b_and_userdata() {
             "The dry run",
             "This is what the installer will write",
             "Writing to the phone",
-            "Omarchy Mobile is written, and the phone is restarting"
+            "Omamobile is written, and the phone is restarting"
         ]
     );
     // Before the confirmation: each partition with its sizes, what is
@@ -429,8 +429,8 @@ fn with_write_and_the_typed_codename_the_tool_writes_slot_b_and_userdata() {
     assert!(out.contains("userdata, the flash the phone took longest over: piece "));
     assert!(!out.contains("sent and not confirmed"));
     // After the last write: what the owner is told
-    let after = flat(&out[out.find("==> Omarchy Mobile is written").unwrap()..]);
-    assert!(after.contains("It now starts Omarchy Mobile from slot B."));
+    let after = flat(&out[out.find("==> Omamobile is written").unwrap()..]);
+    assert!(after.contains("It now starts Omamobile from slot B."));
     assert!(after.contains("sets up your account from your answers"));
     assert!(!after.contains("no user account"));
     assert!(!out.contains("4812") && !out.contains("FAKESERIAL"));
@@ -564,7 +564,7 @@ fn a_phone_that_tells_one_bootloader_slot_is_written_on_the_owners_statement_onl
     assert_eq!(code, 0, "{out}\n{err}");
     assert_eq!(
         *titles(&out).last().unwrap(),
-        "Omarchy Mobile is written, and the phone is restarting"
+        "Omamobile is written, and the phone is restarting"
     );
     let asked = out.find("Codename: ").unwrap();
     let confirmation = &out[out
@@ -729,9 +729,11 @@ fn help_says_what_write_erases_and_install_has_no_default() {
     let help = flat(&out);
     for said in [
         "install DIR --serial S --write",
-        "slot B's boot partitions (the release's boot images, each to its partition with the _b suffix) and userdata",
+        "writes that slot's boot partitions (the release's boot images, each to its partition with that slot's suffix) and userdata, then restarts the phone; it makes no slot active and never writes the other slot",
+        "Android on the phone is replaced: the way back is Google's factory image",
+        "writes slot B's boot partitions (the _b suffix) and userdata, then makes slot B the active slot",
         "userdata is ERASED: everything Android stored on the phone is lost",
-        "Slot A itself, the bootloader, radio, persist, efs, modem, devinfo and vbmeta are never written.",
+        "The bootloader, radio, persist, efs, modem, devinfo and vbmeta are never written.",
         "waits for you to type the phone's codename; nothing is written before that",
         "so the phone sets up your account at its first start",
         "install needs --dry-run or --write, one of them: there is no default.",
@@ -837,7 +839,7 @@ fn install_needs_dry_run_or_write_and_the_test_key_is_for_the_pretend_phone() {
     std::fs::copy(fixture().join("test-key.gpg"), copy.join("omamobile.gpg")).unwrap();
     let (code, _, err) = run(&["verify", copy.to_str().unwrap()], "");
     assert_eq!(code, 1);
-    assert!(err.contains("not signed by an Omarchy Mobile key"), "{err}");
+    assert!(err.contains("not signed by an Omamobile key"), "{err}");
 }
 
 #[test]
@@ -855,7 +857,7 @@ fn a_reinstall_from_slot_b_is_written_with_the_version_slot_b_reports() {
     assert_eq!(code, 0, "{out}\n{err}");
     assert_eq!(
         *titles(&out).last().unwrap(),
-        "Omarchy Mobile is written, and the phone is restarting"
+        "Omamobile is written, and the phone is restarting"
     );
     let asked = out.find("Codename: ").unwrap();
     let confirmation = flat(
@@ -909,4 +911,347 @@ fn a_reinstall_from_slot_b_is_written_with_the_version_slot_b_reports() {
     ] {
         assert!(help.contains(said), "help does not say: {said}\n{out}");
     }
+}
+
+fn running_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/selftest-running")
+}
+
+#[test]
+fn a_release_on_the_running_slot_writes_slot_a_of_a_phone_from_stock_and_sends_no_set_active() {
+    // A first install of a Pixel 7 Pro from stock Android: on slot a, one
+    // bootloader copy told. No statement, no --reinstall, no measurement
+    let dir = running_fixture();
+    let zip = std::fs::read_dir(dir.join("factory"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let args = [
+        "flow",
+        dir.to_str().unwrap(),
+        "--fake-phone",
+        "running-a",
+        "--write",
+        "--factory-zip",
+        zip.to_str().unwrap(),
+    ];
+    let (code, out, err) = run(&args, &typed_install("cheetah\n"));
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert_eq!(
+        titles(&out),
+        [
+            "Read this once",
+            "Connect the Pixel 7 Pro",
+            "Google's factory image",
+            "About you and the phone",
+            "The dry run",
+            "This is what the installer will write",
+            "Writing to the phone",
+            "Omamobile is written, and the phone is restarting"
+        ]
+    );
+    let asked = out.find("Codename: ").unwrap();
+    let before = flat(&out[..asked]);
+    for line in [
+        "Android on this phone is replaced",
+        "The way back to Android is Google's factory image",
+        "boot_a: images/boot.img, 16384 bytes (the partition holds 16384 bytes)",
+        "dtbo_a: images/dtbo.img, 4096 bytes",
+        "then: restart the phone (reboot)",
+        "No slot is made active: the phone keeps starting from slot a.",
+    ] {
+        assert!(
+            before.contains(line),
+            "not said before the confirmation: {line}\n{out}"
+        );
+    }
+    assert!(!before.contains("set_active"), "{out}");
+    let sent = others(&out);
+    assert_eq!(
+        sent[..10],
+        [
+            "download:00004000",
+            "flash:boot_a",
+            "download:00002000",
+            "flash:init_boot_a",
+            "download:00001000",
+            "flash:vendor_boot_a",
+            "download:00003000",
+            "flash:vendor_kernel_boot_a",
+            "download:00001000",
+            "flash:dtbo_a"
+        ]
+    );
+    assert_eq!(sent.last(), Some(&"reboot"));
+    assert!(
+        !sent
+            .iter()
+            .any(|c| c.starts_with("set_active") || c.ends_with("_b")),
+        "{sent:?}"
+    );
+    assert!(out.contains("(partitions written: boot_a, dtbo_a, init_boot_a, userdata, vendor_boot_a, vendor_kernel_boot_a)"), "{out}");
+    let after = flat(&out[out.find("==> Omamobile is written").unwrap()..]);
+    assert!(
+        after.contains("It now starts Omamobile from slot a"),
+        "{after}"
+    );
+    assert!(after.contains("Android is no longer on this phone"));
+
+    // The same release, a phone that runs from slot b: stopped, only asked
+    let args = [
+        "flow",
+        dir.to_str().unwrap(),
+        "--fake-phone",
+        "running-b",
+        "--write",
+        "--factory-zip",
+        zip.to_str().unwrap(),
+    ];
+    let (code, out, _) = run(&args, &typed_install("cheetah\n"));
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(
+        *titles(&out).last().unwrap(),
+        "This release can't be installed on the slot this phone runs from yet"
+    );
+    assert!(out.contains(ONLY_GETVAR), "{out}");
+    assert!(!flat(&out).contains("--set-active"));
+}
+
+// ---- Repair (docs/DESIGN.md §11) --------------------------------------------
+
+/// A Repair as a person types it: the warning's yes, then the codename.
+fn repair(scenario: &str, dir: &Path, extra: &[&str], typed: &str) -> (i32, String, String) {
+    let mut args = vec![
+        "flow",
+        dir.to_str().unwrap(),
+        "--fake-phone",
+        scenario,
+        "--write",
+        "--repair",
+    ];
+    args.extend_from_slice(extra);
+    run(&args, typed)
+}
+
+#[test]
+fn a_repair_writes_the_running_slots_five_boot_images_and_nothing_else() {
+    let dir = running_fixture();
+    let (code, out, err) = repair("running-a", &dir, &[], "yes\ncheetah\n");
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert_eq!(
+        titles(&out),
+        [
+            "Repair: read this once",
+            "Connect the Pixel 7 Pro",
+            "The dry run",
+            "This is what the repair will write",
+            "Writing to the phone",
+            "The boot images are written, and the phone is restarting"
+        ]
+    );
+    // Asked for nothing an install asks: no factory image, no answers
+    assert!(!out.contains("User name") && !out.contains("factory image for build"));
+    let asked = out.find("Codename: ").unwrap();
+    let before = flat(&out[..asked]);
+    for line in [
+        "boot_a: images/boot.img, 16384 bytes (the partition holds 16384 bytes)",
+        "dtbo_a: images/dtbo.img, 4096 bytes",
+        "then: restart the phone (reboot)",
+        "userdata is not written: your account, your files and everything else stored on the phone are kept.",
+        "No slot is made active: the phone keeps starting from slot a.",
+    ] {
+        assert!(
+            before.contains(line),
+            "not said before the confirmation: {line}\n{out}"
+        );
+    }
+    assert!(
+        !before.contains("set_active") && !before.contains("ERASED"),
+        "{out}"
+    );
+    // What the pretend phone received that was not a question: the five
+    // boot images of slot a, each downloaded and flashed, then the restart
+    assert_eq!(
+        others(&out),
+        [
+            "download:00004000",
+            "flash:boot_a",
+            "download:00002000",
+            "flash:init_boot_a",
+            "download:00001000",
+            "flash:vendor_boot_a",
+            "download:00003000",
+            "flash:vendor_kernel_boot_a",
+            "download:00001000",
+            "flash:dtbo_a",
+            "reboot"
+        ]
+    );
+    assert!(
+        out.contains("(partitions written: boot_a, dtbo_a, init_boot_a, vendor_boot_a, vendor_kernel_boot_a)"),
+        "{out}"
+    );
+    assert!(!out.contains("flash:userdata"));
+    let after = flat(&out[out.find("==> The boot images are written").unwrap()..]);
+    assert!(after.contains("userdata was not written"), "{after}");
+}
+
+#[test]
+fn a_repair_on_slot_b_writes_slot_b_where_the_release_accepts_it_and_stops_where_not() {
+    let dir = running_fixture();
+    // The fixture's release accepts slot a only
+    let (code, out, _) = repair("running-b", &dir, &[], "yes\ncheetah\n");
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(
+        *titles(&out).last().unwrap(),
+        "This release can't be installed on the slot this phone runs from yet"
+    );
+    assert!(out.contains(ONLY_GETVAR), "{out}");
+}
+
+#[test]
+fn a_repair_with_another_codename_writes_nothing() {
+    let dir = running_fixture();
+    let (code, out, _) = repair("running-a", &dir, &[], "yes\npanther\n");
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(*titles(&out).last().unwrap(), "Not confirmed");
+    assert!(flat(&out).contains("so the repair stops here. Nothing was written."));
+    assert!(out.contains(ONLY_GETVAR), "{out}");
+}
+
+#[test]
+fn a_repair_of_a_format_1_release_stops_before_any_phone_is_asked() {
+    let dir = fixture();
+    let (code, out, _) = repair("ready", &dir, &[], "yes\ncheetah\n");
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(titles(&out), ["This release can't repair a phone"]);
+    assert!(out.contains("received 0 commands"), "{out}");
+}
+
+#[test]
+fn a_repair_is_a_run_that_writes_and_takes_none_of_an_installs_options() {
+    let dir = running_fixture();
+    let zip = std::fs::read_dir(dir.join("factory"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    for args in [
+        // No --write: refused before any phone, pretend or real, is opened
+        vec![
+            "flow",
+            dir.to_str().unwrap(),
+            "--fake-phone",
+            "running-a",
+            "--repair",
+        ],
+        vec!["repair", dir.to_str().unwrap(), "--serial", "X"],
+        vec![
+            "repair",
+            dir.to_str().unwrap(),
+            "--serial",
+            "X",
+            "--dry-run",
+        ],
+        // An install's statements and files
+        vec![
+            "repair",
+            dir.to_str().unwrap(),
+            "--serial",
+            "X",
+            "--write",
+            "--reinstall",
+        ],
+        vec![
+            "repair",
+            dir.to_str().unwrap(),
+            "--serial",
+            "X",
+            "--write",
+            "--factory-zip",
+            zip.to_str().unwrap(),
+        ],
+        vec![
+            "flow",
+            dir.to_str().unwrap(),
+            "--fake-phone",
+            "running-a",
+            "--write",
+            "--repair",
+            "--bootloader-slots-match",
+            "fake-1.0",
+        ],
+        // The pretend phone is flow's, and --repair is flow's word
+        vec![
+            "repair",
+            dir.to_str().unwrap(),
+            "--fake-phone",
+            "running-a",
+            "--write",
+        ],
+        vec![
+            "install",
+            dir.to_str().unwrap(),
+            "--serial",
+            "X",
+            "--write",
+            "--repair",
+        ],
+    ] {
+        let (code, out, err) = run(&args, "yes\ncheetah\n");
+        assert_eq!(code, 1, "{args:?}\n{out}\n{err}");
+        assert!(!out.contains("pretend phone ("), "{args:?}: {out}");
+        assert!(
+            !err.contains("No phone in Fastboot Mode"),
+            "{args:?}: {err}"
+        );
+    }
+    let (_, _, err) = run(&["repair", dir.to_str().unwrap(), "--serial", "X"], "");
+    assert!(err.contains("repair needs --write"), "{err}");
+    // Each refused by its own words, before any USB device is looked for
+    let refusal = "a repair takes no --reinstall, no --bootloader-slots-match and no --factory-zip";
+    let d = dir.to_str().unwrap();
+    for args in [
+        vec!["repair", d, "--serial", "X", "--write", "--reinstall"],
+        vec![
+            "repair",
+            d,
+            "--serial",
+            "X",
+            "--write",
+            "--factory-zip",
+            zip.to_str().unwrap(),
+        ],
+        vec![
+            "repair",
+            d,
+            "--serial",
+            "X",
+            "--write",
+            "--bootloader-slots-match",
+            "fake-1.0",
+        ],
+        vec![
+            "flow",
+            d,
+            "--fake-phone",
+            "running-a",
+            "--write",
+            "--repair",
+            "--reinstall",
+        ],
+    ] {
+        let (code, out, err) = run(&args, "");
+        assert_eq!(code, 1, "{args:?}");
+        assert!(err.contains(refusal), "{args:?}: {err}");
+        assert!(!out.contains("pretend phone ("), "{args:?}: {out}");
+    }
+    // The help says what a repair writes and keeps
+    let (code, out, _) = run(&["help"], "");
+    assert_eq!(code, 0);
+    assert!(flat(&out).contains("repair DIR --serial S --write"));
+    assert!(flat(&out).contains("userdata is NOT written"));
 }

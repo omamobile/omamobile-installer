@@ -6,7 +6,7 @@ mod support;
 use omamobile_installer_core::build_index::is_download_url;
 use omamobile_installer_core::download::{
     FactoryDownload, FetchFailure, FetchNext, FetchRequest, FetchResponse, Mismatch, Unavailable,
-    MAX_REDIRECTS,
+    MAX_REDIRECTS, RANGE_IGNORED,
 };
 use omamobile_installer_core::flow::{
     DownloadEnd, DownloadTrouble, Flow, FlowOptions, ImageSource, OwnerFileWhy, PhoneFact, Retry,
@@ -107,7 +107,7 @@ fn the_terms_step_shows_googles_words_and_nothing_is_downloaded_before_they_are_
     let quote = screen.quote.clone().expect("the terms are quoted");
     assert!(quote
         .intro
-        .contains("These are Google's words, not Omarchy Mobile's"));
+        .contains("These are Google's words, not Omamobile's"));
     assert_eq!(
         quote.lines,
         [
@@ -144,7 +144,7 @@ fn the_terms_step_shows_googles_words_and_nothing_is_downloaded_before_they_are_
     // In our own words: whose the files are, and that nobody passes them on
     let body = screen.body.join(" ");
     assert!(body.contains("Google's page says these files are for use only on your own Pixel, and Google does not allow them to be redistributed."));
-    assert!(body.contains("So the installer downloads them straight from Google to this computer, for this phone, and Omarchy Mobile does not host them or pass them on."));
+    assert!(body.contains("So the installer downloads them straight from Google to this computer, for this phone, and Omamobile does not host them or pass them on."));
     assert!(body.contains(PHONE_BUILD));
     assert!(body.contains("downloads nothing until you accept"));
     // None of Google's words pass as ours
@@ -181,7 +181,7 @@ fn the_terms_step_shows_googles_words_and_nothing_is_downloaded_before_they_are_
     assert!(body.contains("You accepted Google's terms for build TEST.260101.001 on 2026-11-12 at 14:03 UTC. The installer keeps that for this run only and sends it nowhere."));
     assert!(body.contains("The installer downloads the image from Google's own server, dl.google.com, to this computer"));
     assert!(body.contains("uses nothing of the file before that"));
-    assert!(body.contains("Omarchy Mobile does not host them or pass them on."));
+    assert!(body.contains("Omamobile does not host them or pass them on."));
     // Asked once
     assert!(flow.accept_google_terms(NOW).is_err());
     assert!(flow.decline_google_terms().is_err());
@@ -367,7 +367,10 @@ fn the_download_asks_for_the_signed_indexs_address_and_ends_with_the_checked_fil
     assert_eq!(download.name(), bundle.factory_zip_name);
     assert_eq!(
         download.response(&ok(size)).unwrap(),
-        FetchNext::Body { at: 0 }
+        FetchNext::Body {
+            at: 0,
+            restarted: false
+        }
     );
     // Progress, as bytes of the total, piece by piece
     assert_eq!(download.progress(), (0, size));
@@ -398,7 +401,10 @@ fn the_download_asks_for_the_signed_indexs_address_and_ends_with_the_checked_fil
     };
     assert_eq!(
         download.response(&unsized_answer).unwrap(),
-        FetchNext::Body { at: 0 }
+        FetchNext::Body {
+            at: 0,
+            restarted: false
+        }
     );
     assert!(feed(&mut download, zip));
     assert_eq!(
@@ -608,7 +614,10 @@ fn a_redirect_is_followed_on_dl_google_com_only_and_checked_each_time() {
     };
     assert_eq!(
         download.response(&same_host).unwrap(),
-        FetchNext::Body { at: 0 }
+        FetchNext::Body {
+            at: 0,
+            restarted: false
+        }
     );
 
     // After the fallback the owner's own file is taken, checked as ever
@@ -657,7 +666,7 @@ fn mismatch_stop(flow: &Flow, why: Mismatch, says: &str) {
         assert!(message.contains("The installer uses nothing of that file, and what it had downloaded of it is deleted from this computer."));
         assert!(message.contains("Starting the installer again downloads the file afresh."));
     }
-    assert!(message.contains("https://github.com/derekross/omarchy-mobile/issues"));
+    assert!(message.contains("https://github.com/derekross/omamobile/issues"));
     assert_eq!(
         (stop.retry, stop.phone),
         (Retry::Whenever, PhoneFact::OnlyRead)
@@ -713,7 +722,10 @@ fn the_size_is_the_indexs_before_the_transfer_and_during_it() {
         };
         assert_eq!(
             download.response(&answer).unwrap(),
-            FetchNext::Body { at: 0 }
+            FetchNext::Body {
+                at: 0,
+                restarted: false
+            }
         );
         assert!(feed(&mut download, zip));
         assert!(!download.body(&vec![0u8; extra]));
@@ -828,7 +840,8 @@ fn interrupted(flow: &mut Flow, zip: &[u8], have: &[u8], arrive: usize) -> Vec<u
     assert_eq!(
         download.response(&answer).unwrap(),
         FetchNext::Body {
-            at: have.len() as u64
+            at: have.len() as u64,
+            restarted: false,
         }
     );
     let end = have.len() + arrive;
@@ -898,7 +911,10 @@ fn an_interrupted_download_goes_on_from_what_was_kept_and_is_hashed_from_the_fir
     assert_eq!(download.progress(), (30_000, size));
     assert_eq!(
         download.response(&rest).unwrap(),
-        FetchNext::Body { at: 30_000 }
+        FetchNext::Body {
+            at: 30_000,
+            restarted: false
+        }
     );
     assert!(download.kept(&[]).is_err(), "the kept bytes come first");
     assert!(feed(&mut download, &zip[30_000..]));
@@ -917,7 +933,10 @@ fn an_interrupted_download_goes_on_from_what_was_kept_and_is_hashed_from_the_fir
     download.kept(&spoiled).unwrap();
     assert_eq!(
         download.response(&rest).unwrap(),
-        FetchNext::Body { at: 30_000 }
+        FetchNext::Body {
+            at: 30_000,
+            restarted: false
+        }
     );
     assert!(feed(&mut download, &zip[30_000..]));
     assert_eq!(
@@ -936,12 +955,21 @@ fn an_interrupted_download_goes_on_from_what_was_kept_and_is_hashed_from_the_fir
     assert_eq!(flow.screen().state, "factory-image");
 
     // A server that sends the whole file although the rest was asked for:
-    // what was kept is dropped, and with it its part of the hash
+    // what was kept is dropped, and with it its part of the hash; the front
+    // end is told so (issue #8)
     let mut download = flow.factory_download(30_000).unwrap();
     download.kept(&spoiled).unwrap();
     assert_eq!(
         download.response(&ok(size)).unwrap(),
-        FetchNext::Body { at: 0 }
+        FetchNext::Body {
+            at: 0,
+            restarted: true
+        }
+    );
+    // The words a front end is to say
+    assert_eq!(
+        RANGE_IGNORED,
+        "Google's server sent the whole file instead of only the rest that was asked for. The bytes kept earlier are dropped, and the download starts from the beginning."
     );
     assert_eq!(download.progress(), (0, size));
     assert!(feed(&mut download, zip));
@@ -1111,7 +1139,10 @@ fn another_size_said_by_the_server_does_not_delete_what_an_earlier_try_kept() {
         };
         assert_eq!(
             download.response(&rest).unwrap(),
-            FetchNext::Body { at: 20_000 }
+            FetchNext::Body {
+                at: 20_000,
+                restarted: false
+            }
         );
         assert!(feed(&mut download, &zip[20_000..]));
         assert_eq!(
@@ -1201,7 +1232,10 @@ fn a_download_that_stalls_is_an_interrupted_one_that_keeps_its_bytes_and_can_be_
     };
     assert_eq!(
         download.response(&answer).unwrap(),
-        FetchNext::Body { at: 10_000 }
+        FetchNext::Body {
+            at: 10_000,
+            restarted: false
+        }
     );
     assert!(feed(&mut download, &zip[10_000..]));
     assert_eq!(

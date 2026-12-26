@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! After the write: the install link, from the phone's first start to a
-//! phone that is ready (Omarchy Mobile's INSTALL-LINK-PLAN, stage L6).
+//! phone that is ready (Omamobile's INSTALL-LINK-PLAN, stage L6).
 //!
 //! The flow ([`crate::flow::Flow`]) ends its write with the phone restarting
-//! into Omarchy Mobile. A release whose root image offers the install link
+//! into Omamobile. A release whose root image offers the install link
 //! (`manifest.json`'s `install_link`) goes on here: [`crate::flow::Flow::link`]
 //! hands over what the write pinned, and a [`LinkFlow`] takes the install
 //! through the link's states, as screens, the same for every front end:
@@ -181,6 +181,11 @@ pub struct LinkStart {
     pub backup_place: bool,
     /// The installer's version, for `hello`.
     pub version: String,
+    /// For a release on the running slot (manifest format 2): the slot the
+    /// write put the boot images on, `a` or `b`. Sent with the answers, so
+    /// that the phone writes `SLOT=` for its kernel updates only while it
+    /// runs from that slot. `None` for a release on slot B.
+    pub slot: Option<String>,
 }
 
 impl core::fmt::Debug for LinkStart {
@@ -217,6 +222,10 @@ pub struct LinkRecord {
     pub stage: String,
     /// The link was finished: nothing is left to go on with.
     pub finished: bool,
+    /// [`LinkStart::slot`]: not secret, and kept so that answers asked
+    /// again in a later run carry it too. Absent in a record from before.
+    #[serde(default)]
+    pub slot: Option<String>,
 }
 
 impl core::fmt::Debug for LinkRecord {
@@ -267,6 +276,7 @@ impl LinkRecord {
             },
             backup_place,
             version: version.to_string(),
+            slot: self.slot.clone().filter(|s| s == "a" || s == "b"),
         })
     }
 }
@@ -280,6 +290,19 @@ pub fn link_answers(
     answers: &OwnerAnswers,
     extras: &crate::firstboot::Extras<'_>,
     salt: &str,
+) -> Result<ValidAnswers> {
+    link_answers_on(answers, extras, salt, None)
+}
+
+/// [`link_answers`], with the slot the boot images were written to, for a
+/// release on the running slot (manifest format 2): the phone writes
+/// `SLOT=` in `boot-update.conf` from it, and only while it runs from that
+/// slot and its descriptor accepts it.
+pub fn link_answers_on(
+    answers: &OwnerAnswers,
+    extras: &crate::firstboot::Extras<'_>,
+    salt: &str,
+    slot: Option<crate::manifest::Slot>,
 ) -> Result<ValidAnswers> {
     let pin = answers.password.bytes().all(|b| b.is_ascii_digit());
     let a = Answers {
@@ -296,6 +319,7 @@ pub fn link_answers(
             .unwrap_or_default(),
         full_name: extras.full_name.map(str::to_string),
         email: extras.email.map(str::to_string),
+        slot: slot.map(|s| s.name().to_string()),
     };
     a.validate().map_err(|problems| {
         let named: Vec<String> = problems
@@ -518,6 +542,7 @@ impl LinkFlow {
             token: self.host.token().map(|t| to_hex(&t.0)),
             stage: self.stage.map_or("unknown", Stage::as_str).to_string(),
             finished: self.finished,
+            slot: self.start.slot.clone(),
         }
     }
 
@@ -874,7 +899,16 @@ impl LinkFlow {
         let stage = self.stage?;
         Some(match stage {
             Stage::Waiting => match &self.start.answers {
-                Some(a) => Command::Answers(a.clone()),
+                // With the slot that was written, however the answers came
+                // (handed over by the flow, or asked again)
+                Some(a) => {
+                    let mut with = a.get().clone();
+                    with.slot = self.start.slot.clone();
+                    match with.validate() {
+                        Ok(v) => Command::Answers(v),
+                        Err(_) => Command::Answers(a.clone()),
+                    }
+                }
                 None => {
                     self.wait = Wait::Answers(Vec::new());
                     return None;
@@ -1304,7 +1338,7 @@ impl LinkFlow {
             s.body = stop.message.clone();
             s.action = "none";
             s.footer = vec![
-                "Omarchy Mobile is installed on the phone. What the install link did before this stop is kept on the phone, and the installer started again goes on from there, with no new write, for as long as the phone offers the link.".into(),
+                "Omamobile is installed on the phone. What the install link did before this stop is kept on the phone, and the installer started again goes on from there, with no new write, for as long as the phone offers the link.".into(),
                 "The phone offers the link at every start until it has an account, and after that for three more starts, ten minutes each without the installer.".into(),
             ];
             s.fit_to_print();
@@ -1315,7 +1349,7 @@ impl LinkFlow {
                 s.state = "first-start";
                 s.title = format!("Waiting for the {phone}'s first start");
                 s.body = vec![
-                    "The phone is starting Omarchy Mobile for the first time. At this first start it grows the system to fill its storage, which can take a few minutes. Then it shows a six-digit code on its screen.".into(),
+                    "The phone is starting Omamobile for the first time. At this first start it grows the system to fill its storage, which can take a few minutes. Then it shows a six-digit code on its screen.".into(),
                     "Keep the phone connected to this computer with the same cable. The installer finds it by itself.".into(),
                 ];
                 self.missing_words(&mut s);
@@ -1494,10 +1528,10 @@ impl LinkFlow {
                 s.action = "none";
                 s.title = format!("Your {phone} is ready");
                 s.body = vec![
-                    "Omarchy Mobile is installed and set up: your account, Google's firmware for this phone, and the phone's own check are done. Unlock the phone with the PIN or password you chose.".into(),
+                    "Omamobile is installed and set up: your account, Google's firmware for this phone, and the phone's own check are done. Unlock the phone with the PIN or password you chose.".into(),
                 ];
                 if self.optional_failed.iter().any(|s| s == "camera") {
-                    s.body.push("Cameras: not set up. The phone works without them; a later update of Omarchy Mobile can set them up.".into());
+                    s.body.push("Cameras: not set up. The phone works without them; a later update of Omamobile can set them up.".into());
                 }
                 let others: Vec<&str> = self
                     .optional_failed

@@ -202,10 +202,10 @@ impl Tool {
         let hello = tool.hear();
         assert_eq!(
             (hello["type"].as_str(), hello["protocol"].as_u64()),
-            (Some("hello"), Some(6))
+            (Some("hello"), Some(7))
         );
         assert_eq!(hello["writes"], write);
-        tool.say(json!({"type": "hello", "protocol": 6, "app": "the tests", "version": "0"}));
+        tool.say(json!({"type": "hello", "protocol": 7, "app": "the tests", "version": "0"}));
         tool
     }
 
@@ -277,9 +277,14 @@ impl Tool {
         assert_eq!(self.act(answers).state(), "dry-run");
         let confirm = self.act(json!({"type": "dry-run"}));
         assert_eq!(confirm.state(), "confirm", "{}", confirm.text());
-        assert!(confirm
-            .text()
-            .contains("vendor_kernel_boot_b is written with this computer's SSH public key"));
+        let slot = if release.ends_with("after-running") {
+            "a"
+        } else {
+            "b"
+        };
+        assert!(confirm.text().contains(&format!(
+            "vendor_kernel_boot_{slot} is written with this computer's SSH public key"
+        )));
         assert!(confirm
             .text()
             .contains("This computer's SSH public key goes with your answers"));
@@ -449,17 +454,22 @@ fn after_the_write_the_phone_is_set_up_with_the_releases_tools_step_by_step() {
     for step in ["nv-backup", "phone-provision", "phone-smoke"] {
         let at = log.iter().position(|l| l.starts_with(step)).unwrap();
         assert!(
-            log[since..at]
-                .iter()
-                .any(|l| l.starts_with("ssh ") && l.contains("omamobile-install-awake") && l.contains("--what=sleep")),
+            log[since..at].iter().any(|l| l.starts_with("ssh ")
+                && l.contains("omamobile-install-awake")
+                && l.contains("--what=sleep")),
             "the phone was held awake before {step}: {:?}",
             &log[since..at]
         );
         since = at + 1;
     }
-    let smoke = log.iter().position(|l| l.starts_with("phone-smoke")).unwrap();
+    let smoke = log
+        .iter()
+        .position(|l| l.starts_with("phone-smoke"))
+        .unwrap();
     assert!(
-        log[smoke..].iter().any(|l| l.trim() == "ssh systemctl stop omamobile-install-awake"),
+        log[smoke..]
+            .iter()
+            .any(|l| l.trim() == "ssh systemctl stop omamobile-install-awake"),
         "the hold is let go after the check: {:?}",
         &log[smoke..]
     );
@@ -838,4 +848,107 @@ fn a_failed_backup_stays_open_with_the_tools_last_words() {
     assert!(failed.text().contains("the storage guard does not hold"));
     assert!(world.record().unwrap().get("backup").is_none());
     tool.finish();
+}
+
+/// What the pretend run wrote to one of the root image's placeholders.
+fn placeholder(world: &World, path: &str) -> String {
+    let fs = std::fs::read_to_string(world.phone().join("fs")).unwrap();
+    let line = fs
+        .lines()
+        .find(|l| l.starts_with(&format!("{path} ")))
+        .unwrap_or_else(|| panic!("{path} not in {fs}"));
+    let mut words = line.split(' ').skip(1).map(|w| w.parse::<usize>().unwrap());
+    let (offset, length) = (words.next().unwrap(), words.next().unwrap());
+    let userdata = std::fs::read(world.phone().join("userdata.img")).unwrap();
+    String::from_utf8(userdata[offset..offset + length].to_vec()).unwrap()
+}
+
+/// A release on the running slot (manifest format 2): the same steps after
+/// the write, a radio backup into a new folder and the firmware as a first
+/// install, and boot-update.conf naming the slot that was written.
+#[test]
+fn after_a_write_on_the_running_slot_the_same_steps_follow_and_the_slot_is_recorded() {
+    let release = repo().join("fixtures/after-running");
+    let world = World::new("running");
+    let mut tool = Tool::start(&world, &release, true);
+    let installed = tool.install(&release);
+    assert_eq!(installed.state(), "installed", "{}", installed.text());
+    assert!(
+        installed.text().contains("starts Omamobile from slot a"),
+        "{}",
+        installed.text()
+    );
+    let conf = placeholder(&world, "/etc/omamobile/boot-update.conf");
+    assert!(conf.contains("\nSLOT=a\nAUTO_WRITE=yes\n"), "{conf}");
+    tool.after("begin");
+    assert_eq!(tool.after("add").state(), "backup");
+    assert_eq!(tool.after("backup").state(), "firmware");
+    assert_eq!(tool.after("firmware").state(), "restart");
+    assert_eq!(tool.after("restart").state(), "ready");
+    let backup = world.ran("nv-backup");
+    assert_eq!(backup.len(), 1);
+    assert!(backup[0].contains("cheetah-radio-backup-"), "{backup:?}");
+    let provision = world.ran("phone-provision");
+    assert_eq!(provision.len(), 1);
+    assert!(provision[0].contains("--first-install"), "{provision:?}");
+    tool.finish();
+}
+
+#[test]
+fn a_repair_in_the_json_mode_keeps_this_computers_key_and_runs_no_steps_after_the_write() {
+    // The app's way to a Repair: the tool chooses this computer's key as
+    // for an install, and the Repair appends it to the initramfs, so the
+    // rescue SSH keeps letting this computer in. Nothing follows the write
+    let release = repo().join("fixtures/after-running");
+    let world = World::new("repair");
+    let mut tool = Tool::start(&world, &release, true);
+    let first = tool.act(json!({"type": "start", "repair": true}));
+    assert_eq!(first.state(), "warning", "{}", first.text());
+    assert_eq!(tool.act(json!({"type": "acknowledge"})).state(), "phone");
+    assert_eq!(tool.act(json!({"type": "read-phone"})).state(), "dry-run");
+    let confirm = tool.act(json!({"type": "dry-run"}));
+    assert_eq!(confirm.state(), "confirm", "{}", confirm.text());
+    assert!(
+        confirm
+            .text()
+            .contains("vendor_kernel_boot_a is written with this computer's SSH public key"),
+        "{}",
+        confirm.text()
+    );
+    assert!(!confirm.text().contains("No SSH key is added"));
+    assert_eq!(
+        tool.act(json!({"type": "confirm", "typed": "cheetah"}))
+            .state(),
+        "write"
+    );
+    let repaired = tool.act(json!({"type": "write"}));
+    assert_eq!(
+        (repaired.state(), repaired.action()),
+        ("repaired", "none"),
+        "{}",
+        repaired.text()
+    );
+    let sent: Vec<&str> = repaired
+        .before
+        .iter()
+        .filter(|m| m["type"] == "sent")
+        .filter_map(|m| m["command"].as_str())
+        .filter(|c| c.starts_with("flash:"))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "flash:boot_a",
+            "flash:init_boot_a",
+            "flash:vendor_boot_a",
+            "flash:vendor_kernel_boot_a",
+            "flash:dtbo_a"
+        ]
+    );
+    // None of the steps after an install ran
+    for step in ["nv-backup", "phone-provision", "phone-smoke", "nmcli"] {
+        assert!(world.ran(step).is_empty(), "{step}: {:?}", world.ran(step));
+    }
+    let said = tool.finish();
+    assert!(said.contains("partitions written: 5"), "{said}");
 }

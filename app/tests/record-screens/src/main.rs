@@ -121,7 +121,7 @@ fn main() {
     let size = b.factory_zip.len() as u64;
     assert!(matches!(
         dl.response(&ok(size)).unwrap(),
-        FetchNext::Body { at: 0 }
+        FetchNext::Body { at: 0, restarted: false }
     ));
     feed(&mut dl, &b.factory_zip[..20000]);
     f.factory_download_done(dl, Some(FetchFailure::Network("connection reset".into())))
@@ -177,7 +177,7 @@ fn main() {
 
     // A phone that runs from slot B, in a front end that asks what slot B
     // holds (the app's): the question, the stop for each answer that is not
-    // Omarchy Mobile, and a reinstall's dry run on a phone that tells one
+    // Omamobile, and a reinstall's dry run on a phone that tells one
     // bootloader copy's version (the Pixel 7 Pro's)
     let asking = || FlowOptions {
         asks_what_slot_b_holds: true,

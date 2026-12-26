@@ -33,7 +33,7 @@
 //! the same dry run first, with every image of the release walked through
 //! it, then lists exactly what it will write and what is erased, and waits
 //! for the phone's codename to be typed. What is written, and in which order,
-//! is what Omarchy Mobile's `tools/install-phone` writes: slot B's boot
+//! is what Omamobile's `tools/install-phone` writes: slot B's boot
 //! images, `userdata`, then `set_active:b` and `reboot`.
 //!
 //! [`Flow::begin_write`] is the one place a session that can write is
@@ -60,6 +60,29 @@
 //! answer. An owner who doesn't accept, or whose download can't be made,
 //! saves the file from Google's page and hands it in.
 //!
+//! **A release that installs on the running slot** (manifest format 2,
+//! Omamobile's ACTIVE-SLOT-PLAN) has none of the slot B steps: no
+//! question of what slot B holds, no measurement of the other bootloader
+//! slot, no bootloader-slot check or stop, and no `set_active` at all. Its
+//! one slot rule is that the phone's `current-slot` is one the release
+//! accepts ([`StopKind::CurrentSlotNotAccepted`]) and stays the same from
+//! the first look to the write ([`StopKind::CurrentSlotChanged`]); the
+//! session reads it once more before the first write and after the last.
+//! It writes that slot's boot images and `userdata`, then restarts the
+//! phone: Android on the phone is replaced, and the way back is Google's
+//! factory image ([`GO_BACK_TO_ANDROID`]).
+//!
+//! **Repair** ([`FlowOptions::repair`], docs/DESIGN.md §11) is a mode of
+//! this flow for such a release, and only in a flow that writes: the way
+//! back from a bad kernel once Android is gone. It writes the running slot's
+//! boot images again and nothing else: no `userdata`, so the account and
+//! everything stored are kept; no `set_active`; never the other slot. Its
+//! steps are the warning, the look (model, pinned phone, `current-slot`
+//! accepted, unlocked; no build index and no factory image, since no
+//! firmware is written), the dry run, the confirmation, the write and
+//! [`Step::Repaired`]. The session is the one [`Flow::begin_write`] opens,
+//! with the token it makes, like every write.
+//!
 //! Every end that isn't `Done` is a [`Stop`]: a typed reason, the words for
 //! the person, and a closing line that says what is true of the phone at
 //! that moment and whether starting again can get past it. No stop ends in a
@@ -71,8 +94,9 @@ use crate::fastboot::{
     probe, unlock_ability, PhoneId, PhoneOptions, PhoneReport, Session, Transport, UnlockAbility,
     WriteReach,
 };
-use crate::firstboot::{root_answers, RootAnswers};
+use crate::firstboot::{root_answers_on, RootAnswers};
 use crate::hash::StreamHasher;
+use crate::manifest::Slot;
 use crate::signature::TrustedKeys;
 use crate::slot_probe::{
     slot_b_reads_as_started, Active, MeasuredSlot, ProbeEnd, ProbeRecord, ProbeTrouble, SlotProbe,
@@ -80,7 +104,7 @@ use crate::slot_probe::{
 use crate::{Error, Result};
 use serde::Serialize;
 
-pub(crate) const ISSUES: &str = "https://github.com/derekross/omarchy-mobile/issues";
+pub(crate) const ISSUES: &str = "https://github.com/derekross/omamobile/issues";
 const DOWNLOAD: &str = "https://omamobile.org/download";
 /// What Google's factory images page asks a person to accept before it hands
 /// out a file. Google's words, shown as Google's on the terms step.
@@ -106,7 +130,7 @@ pub const UNLOCK_COMMAND: &str = "fastboot flashing unlock";
 /// Said on the unlock screen, before its steps, by a flow that ends at the
 /// dry run ([`Flow::ends_at_dry_run`]): the steps there erase the phone, and
 /// such a flow installs nothing afterwards.
-pub const NO_INSTALL_YET: &str = "This version of the installer cannot install Omarchy Mobile yet. It only checks the phone and lists what an install would write. Unlocking the bootloader erases the phone, and there is no reason to unlock it for this version: do not unlock the phone for it.";
+pub const NO_INSTALL_YET: &str = "This version of the installer cannot install Omamobile yet. It only checks the phone and lists what an install would write. Unlocking the bootloader erases the phone, and there is no reason to unlock it for this version: do not unlock the phone for it.";
 /// The phones whose slot handling this write path was written for: what
 /// `set_active:b` costs and what a failed start falls back to differ from
 /// phone to phone, and only these were read up on. A release for another
@@ -114,7 +138,7 @@ pub const NO_INSTALL_YET: &str = "This version of the installer cannot install O
 pub const WRITE_DEVICES: [&str; 1] = ["cheetah"];
 /// What a front end says where it offers the switch that makes a flow write
 /// (the command line's `--write`): exactly what is written and erased.
-pub const WRITE_HELP: &str = "Writes to the phone: slot B's boot partitions (the release's boot images, each to its partition with the _b suffix) and userdata, then makes slot B the active slot and restarts the phone. userdata is ERASED: everything Android stored on the phone is lost, and Android on slot A needs a factory reset if it is ever started again. Slot A itself, the bootloader, radio, persist, efs, modem, devinfo and vbmeta are never written. The run first does everything a dry run does, then lists each partition with its size and waits for you to type the phone's codename; nothing is written before that. Your answers (user name, PIN or password, phone name, time zone, Wi-Fi) go into the place the release's system image keeps for them, so the phone sets up your account at its first start; a release whose system image keeps no such place is not installed.";
+pub const WRITE_HELP: &str = "Writes to the phone. A release made to install on the slot the phone runs from (manifest format 2) writes that slot's boot partitions (the release's boot images, each to its partition with that slot's suffix) and userdata, then restarts the phone; it makes no slot active and never writes the other slot. Android on the phone is replaced: the way back is Google's factory image, with Google's Android Flash Tool. An older release (format 1) writes slot B's boot partitions (the _b suffix) and userdata, then makes slot B the active slot and restarts the phone; Android on slot A stays, and needs a factory reset if it is ever started again. Either way userdata is ERASED: everything Android stored on the phone is lost. The bootloader, radio, persist, efs, modem, devinfo and vbmeta are never written. The run first does everything a dry run does, then lists each partition with its size and waits for you to type the phone's codename; nothing is written before that. Your answers (user name, PIN or password, phone name, time zone, Wi-Fi) go into the place the release's system image keeps for them, so the phone sets up your account at its first start; a release whose system image keeps no such place is not installed.";
 /// What the phone does with the answers, said where the owner confirms the
 /// writes. Only for a release whose system image keeps a place for them;
 /// a flow that writes stops for any other ([`StopKind::NoPlaceForAnswers`]).
@@ -133,6 +157,15 @@ const LINK_ANSWERS: &str = "Your answers are not written into the images: what i
 /// ([`FlowOptions::write`]): the steps there erase the phone, and this
 /// version's writes have run against the tests' pretend phone only.
 pub const NO_USABLE_PHONE_YET: &str = "Unlocking the bootloader erases the phone. This version of the installer has written only to a pretend phone in its tests, not yet to a real one: unlock the phone for this version only if it is one you can do without.";
+/// The way back to Android once a release on the running slot (format 2)
+/// is installed: said on the warning, the confirmation, the last screen and
+/// the stops after a write, in the same words.
+pub const GO_BACK_TO_ANDROID: &str = "The way back to Android is Google's factory image for the phone, written with Google's Android Flash Tool (in a browser, at https://flash.android.com) or with the factory image's own flash-all script, while the bootloader is still unlocked. It puts Android back as the phone was sold and erases the phone again. The install guide's \"Going back to Android\" has the steps. Don't lock the bootloader unless both of the phone's slots hold Google's images.";
+
+/// What a release on the running slot (format 2) does to Android, said on
+/// the warning and the confirmation.
+pub const ANDROID_REPLACED: &str = "Android on this phone is replaced: Omamobile is written over the Android the phone starts now, and no copy of Android is kept on the phone to go back to.";
+
 /// Shown on every screen once the maintainer's override has skipped the
 /// bootloader-slot check, so both front ends say it in the same words.
 pub const SLOT_CHECK_SKIPPED: &str = "The bootloader-slot check was skipped by a maintainer override. This phone tells the version of only one of its two bootloader copies, and the installer went on without knowing the other. This run is not evidence that an install would be allowed.";
@@ -153,7 +186,7 @@ pub const SLOT_B_BOOTLOADER_IN_USE: &str =
 /// the release's descriptor allows it too (`BOOTLOADER_SLOT_PROBE=yes`):
 /// Tensor Pixels, whose bootloader keeps the slot flags in its own storage
 /// and changes them on `set_active`. A Qualcomm A/B phone keeps them in the
-/// GPT's attributes, a write Omarchy Mobile allows only by hand, so no such
+/// GPT's attributes, a write Omamobile allows only by hand, so no such
 /// phone is on this list whatever its descriptor says (docs/DESIGN.md §6).
 pub const SLOT_PROBE_DEVICES: [&str; 1] = ["cheetah"];
 
@@ -197,7 +230,7 @@ impl ProbeAnswer {
 /// `answer` is [`SlotBHolds::answer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotBHolds {
-    /// Omarchy Mobile: this is a reinstall.
+    /// Omamobile: this is a reinstall.
     OmarchyMobile,
     /// Android, moved there by a system update.
     Android,
@@ -225,7 +258,7 @@ impl SlotBHolds {
     }
     fn label(self) -> &'static str {
         match self {
-            SlotBHolds::OmarchyMobile => "Omarchy Mobile is on slot B: install it again",
+            SlotBHolds::OmarchyMobile => "Omamobile is on slot B: install it again",
             SlotBHolds::Android => "Android is on slot B, after a system update",
             SlotBHolds::NotSure => "I am not sure",
         }
@@ -281,7 +314,7 @@ impl core::fmt::Debug for WriteToken {
 /// What the person running the install said up front.
 #[derive(Debug, Clone, Default)]
 pub struct FlowOptions {
-    /// Slot B already holds Omarchy Mobile and this installs it again.
+    /// Slot B already holds Omamobile and this installs it again.
     /// Without it a phone running from slot B stops the install, or, in a
     /// front end that can ask ([`Self::asks_what_slot_b_holds`]), is asked
     /// what slot B holds.
@@ -313,7 +346,7 @@ pub struct FlowOptions {
     pub maintainer_skip_bootloader_slot_check: bool,
     /// The owner's statement about a phone that reports one bootloader
     /// slot's version only: the other slot's version was read from the
-    /// phone, and it is this one. It is the rule of Omarchy Mobile's
+    /// phone, and it is this one. It is the rule of Omamobile's
     /// `tools/install-phone` (`--bootloader-slots-match VERSION`), which
     /// `tools/install-guided` applies before the unlock steps too:
     ///
@@ -384,7 +417,45 @@ pub struct FlowOptions {
     /// ships them): the last screen says that they come next rather than
     /// that nothing does. The flow itself still ends at the write.
     pub after_write_steps: bool,
+    /// Repair the phone (docs/DESIGN.md §11, "Repair"): write the running
+    /// slot's boot images from this release again, and nothing else. Only
+    /// with [`Self::write`] ([`StopKind::RepairNeedsWrite`] otherwise) and
+    /// only for a release that installs on the running slot, manifest
+    /// format 2 ([`StopKind::RepairNotForRelease`] otherwise), both stopped
+    /// in [`Flow::begin`]. `userdata` is never written, so the phone keeps
+    /// its account and everything on it; no slot is made active, and the
+    /// other slot is never written. No factory image and no answers: no
+    /// firmware is written. The build index is read as for an install, and
+    /// the phone's bootloader must be one it lists
+    /// ([`StopKind::BuildNotListed`] otherwise). A locked phone stops
+    /// ([`StopKind::RepairLocked`]): unlocking would erase what a Repair
+    /// keeps. [`Self::owner_ssh_key`] is taken as an install takes it, into
+    /// the image that carries the initramfs; the steps after the write are
+    /// not for it.
+    pub repair: bool,
 }
+
+/// What a front end says where it offers Repair (the command line's
+/// `repair`): exactly what is written and what is kept.
+pub const REPAIR_HELP: &str = "Repairs a phone that runs Omamobile from a release that installs on the slot the phone runs from (manifest format 2), when a kernel update left it unable to start: it writes the release's boot images again to the slot the phone runs from (each to its partition with that slot's suffix), then restarts the phone. Nothing else: userdata is NOT written, so your account and everything on the phone are kept; no slot is made active; the other slot, the bootloader, radio, persist, efs, modem, devinfo and vbmeta are never written. It needs no factory image and no answers. The phone's drivers are kernel modules kept in its system on userdata for one kernel version each: use the release whose kernel is the one the phone last started, or the phone starts without its drivers (no screen graphics, Wi-Fi, modem, charging readings or temperature limits) and is put right over USB SSH with omamobile-boot-update rollback, run first and before any update, or by a full install. If the phone runs Android, don't repair it: a repair overwrites the boot images Android starts from. The phone has to be unlocked and in Fastboot Mode on the slot the release accepts. The run first checks the phone and every image against the release's signed checksums, then lists each partition and waits for you to type the phone's codename; nothing is written before that.";
+
+/// Said on a Repair's warning, its confirmation and its last screen: what
+/// it keeps, and the ways back if it does not help.
+pub const REPAIR_KEEPS: &str = "A repair does not write userdata: your account, your files and everything else stored on the phone are kept. No slot is made active, and the other slot, the bootloader, radio, persist, efs, modem, devinfo and vbmeta are not written.";
+
+/// What a Repair's kernel needs of the phone's system, said on the warning
+/// and the confirmation: its modules live on userdata, which a Repair keeps,
+/// under that exact kernel release, so a kernel that is not the one the
+/// phone last started finds none of them and starts with what is built in.
+pub fn repair_kernel_words(kernel_release: &str) -> String {
+    format!("The kernel this release writes is {kernel_release}. Its drivers are kernel modules, and they are not in the boot images: they live in the phone's system on userdata, which a repair keeps, in a folder for that exact kernel version. The phone's system holds them when {kernel_release} is the kernel the phone last started, so use the release whose kernel that is. If it is not, the phone starts without them: the screen's graphics, Wi-Fi, the modem, the charger and battery readings, the temperature limits and the firewall do not work, though it still starts far enough to be reached over the USB cable. The way on from there is \"omamobile-boot-update rollback\", run on the phone over USB SSH first and before any update (an update on such a start would replace the copy rollback puts back), which puts back the kernel it ran before with its own modules; or a full install, which erases the phone.")
+}
+
+/// Said on a Repair's warning: it is never for a phone that runs Android.
+pub const REPAIR_ANDROID: &str = "If the phone runs Android, don't repair it: a repair overwrites the boot images of the slot the phone starts from, and Android's with them. The installer checks that the phone's bootloader is one this release lists, and cannot tell more from Fastboot Mode.";
+
+/// The way on when a Repair does not get the phone to start.
+pub const REPAIR_WAY_BACK: &str = "If the phone still does not start after a repair, a full install of this release with the installer writes everything again, userdata included, which erases what is stored on the phone. Or put Android back with Google's factory image, which erases the phone too.";
 
 /// The owner accepted Google's terms on the terms step: for which build,
 /// and when. Kept in the flow and nowhere else; it is never sent anywhere.
@@ -481,7 +552,7 @@ pub enum Step {
     /// and none answered.
     Phone { not_found: bool },
     /// The phone runs from slot B, and the run was not said to be a
-    /// reinstall: the owner is asked what slot B holds, Omarchy Mobile or
+    /// reinstall: the owner is asked what slot B holds, Omamobile or
     /// Android after a system update, since fastboot can't tell the two
     /// apart. Only in a front end that can ask
     /// ([`FlowOptions::asks_what_slot_b_holds`]).
@@ -538,6 +609,10 @@ pub enum Step {
     /// Every write was confirmed by the phone, slot B is active and the
     /// phone was told to restart. The flow ends here.
     Installed(DryRunPlan),
+    /// A Repair ran through: the running slot's boot images were written
+    /// and confirmed, `userdata` was not touched, and the phone was told to
+    /// restart. The flow ends here.
+    Repaired(DryRunPlan),
     /// The install stopped. Nothing more is accepted; a new flow starts over.
     Stopped(Stop),
 }
@@ -559,6 +634,12 @@ pub enum StopKind {
     PhoneChanged,
     /// The phone runs from slot B, and this is not a reinstall.
     RunsFromSlotB,
+    /// A release that installs on the running slot (format 2), on a phone
+    /// whose current slot is not one the release accepts.
+    CurrentSlotNotAccepted { slot: String, accepted: Vec<String> },
+    /// A release that installs on the running slot: the phone's current
+    /// slot is not the one it ran from when the installer first looked.
+    CurrentSlotChanged { was: String, now: String },
     /// The bootloader reports only the current slot's version. `probe_declared`:
     /// the descriptor allows reading the other by switching slots, which
     /// this version does not do.
@@ -617,6 +698,15 @@ pub enum StopKind {
     WriteRefused(Error),
     /// The writes began and did not run through.
     WriteInterrupted(Error),
+    /// Repair was asked for in a flow that does not write. Stopped in
+    /// `begin`, before the release is read.
+    RepairNeedsWrite,
+    /// Repair was asked for with a release that does not install on the
+    /// running slot (format 1). Stopped in `begin`.
+    RepairNotForRelease,
+    /// Repair, and the phone's bootloader is locked: unlocking erases the
+    /// phone, and a Repair is there to keep what is on it.
+    RepairLocked,
 }
 
 /// What is true of the phone when the install stops.
@@ -643,6 +733,13 @@ pub enum PhoneFact {
     /// from what the phone confirmed. `on_slot_b`: the phone ran from slot B
     /// when they began (a reinstall), so slot B is the one it starts from.
     WriteStopped { reach: WriteReach, on_slot_b: bool },
+    /// A release on the running slot (format 2): the writes to `slot`, the
+    /// slot the phone runs from, began and did not run through.
+    WriteStoppedRunning { reach: WriteReach, slot: Slot },
+    /// A Repair: the writes to the boot images of `slot`, the slot the
+    /// phone runs from, began and did not run through. `userdata` was not
+    /// touched.
+    RepairStopped { reach: WriteReach, slot: Slot },
 }
 
 /// Whether starting the installer again can get past a stop. On a screen
@@ -725,6 +822,10 @@ impl Stop {
             PhoneFact::WriteStopped { reach, on_slot_b } => {
                 return write_stopped_footer(reach, on_slot_b)
             }
+            PhoneFact::WriteStoppedRunning { reach, slot } => {
+                return write_stopped_running_footer(reach, slot)
+            }
+            PhoneFact::RepairStopped { reach, slot } => return repair_stopped_footer(reach, slot),
         };
         out.push(
             match self.retry {
@@ -749,6 +850,8 @@ impl Stop {
             StopKind::WrongModel { .. } => "wrong-model",
             StopKind::PhoneChanged => "phone-changed",
             StopKind::RunsFromSlotB => "runs-from-slot-b",
+            StopKind::CurrentSlotNotAccepted { .. } => "current-slot-not-accepted",
+            StopKind::CurrentSlotChanged { .. } => "current-slot-changed",
             StopKind::BootloaderSlotsUnknown { .. } => "bootloader-slots-unknown",
             StopKind::BootloaderSlotsDiffer { .. } => "bootloader-slots-differ",
             StopKind::SlotProbeDeclined => "slot-probe-declined",
@@ -769,6 +872,9 @@ impl Stop {
             StopKind::LockedAtWrite => "locked-at-write",
             StopKind::WriteRefused(_) => "write-refused",
             StopKind::WriteInterrupted(_) => "write-interrupted",
+            StopKind::RepairNeedsWrite => "repair-needs-write",
+            StopKind::RepairNotForRelease => "repair-not-for-this-release",
+            StopKind::RepairLocked => "repair-locked",
         }
     }
 }
@@ -781,7 +887,7 @@ fn write_stopped_footer(reach: WriteReach, on_slot_b: bool) -> Vec<String> {
     let slot_a = "Slot A, where Android is, was not written, and it is still the slot the phone starts from.";
     let slot_b_broken = "The phone was running from slot B, which is the slot being written, so it may not start until an install has run through.";
     let erased = "What Android had stored on the phone is erased. If the phone starts Android now, Android finds its data gone and asks for a factory reset.";
-    let reinstall = "If the installer then says that the phone runs from slot B, or asks what is on slot B, that is this install. Start the phone once from its Fastboot Mode screen, so that it runs slot B's own bootloader, bring it back to Fastboot Mode, and start the installer again as a reinstall: slot B holds Omarchy Mobile.";
+    let reinstall = "If the installer then says that the phone runs from slot B, or asks what is on slot B, that is this install. Start the phone once from its Fastboot Mode screen, so that it runs slot B's own bootloader, bring it back to Fastboot Mode, and start the installer again as a reinstall: slot B holds Omamobile.";
     let lines: Vec<&str> = match reach {
         WriteReach::Nothing => vec![
             "No write reached the phone: the installer sent it nothing that changes it.",
@@ -825,12 +931,80 @@ fn write_stopped_footer(reach: WriteReach, on_slot_b: bool) -> Vec<String> {
         ],
         WriteReach::SlotSet | WriteReach::Rebooted => vec![
             "Every image was written, the phone confirmed each one, and slot B is the active slot. Only the restart was not confirmed.",
-            "Restart the phone from its Fastboot Mode screen (Start): it then starts Omarchy Mobile from slot B.",
+            "Restart the phone from its Fastboot Mode screen (Start): it then starts Omamobile from slot B.",
             "Or start the installer again, with the phone in Fastboot Mode: it writes every image again, from the first.",
             reinstall,
         ],
     };
     lines.into_iter().map(str::to_string).collect()
+}
+
+/// [`write_stopped_footer`] for a release on the running slot (format 2):
+/// the slot written is the one the phone starts from, Android on it is
+/// being replaced, and no slot is ever made active.
+fn write_stopped_running_footer(reach: WriteReach, slot: Slot) -> Vec<String> {
+    let again = "Bring the phone to Fastboot Mode and start the installer again: it checks the phone again and writes every image again, from the first.";
+    let android = format!("Or put Android back with Google's factory image: {GO_BACK_TO_ANDROID}");
+    match reach {
+        WriteReach::Nothing => vec![
+            "No write reached the phone: the installer sent it nothing that changes it.".to_string(),
+            "You can start the installer again at any time.".to_string(),
+        ],
+        WriteReach::BootImages { done, of, in_doubt } => vec![
+            format!(
+                "The install stopped while it was writing slot {slot}'s boot images: {done} of {of} were written{}.",
+                if in_doubt { ", and the next one may be partly written" } else { "" }
+            ),
+            "userdata was not written: what the phone had stored is still there.".to_string(),
+            format!("Slot {slot} is the slot the phone starts from, and the Android it started is now partly replaced: the phone may not start until an install has run through."),
+            again.to_string(),
+            android,
+        ],
+        WriteReach::Userdata { pieces } => vec![
+            format!("The install stopped while it was writing userdata: slot {slot}'s boot images are written, and {pieces} pieces of the system image, with one more that may be partly written."),
+            format!("The phone starts from slot {slot}, which now holds Omamobile's boot images, and its system image is not complete: it does not start until an install has run through. What Android had stored on the phone is erased."),
+            again.to_string(),
+            android,
+        ],
+        // The read-back, or the restart, was not confirmed. No slot is ever
+        // made active, so the phone starts what was written to its slot
+        _ => vec![
+            format!("Every image was written to slot {slot}, and the phone confirmed each one. The restart was not sent, or the phone did not confirm it."),
+            format!("If the phone is still in Fastboot Mode, restart it from its Fastboot Mode screen (Start): it starts the slot it runs from, slot {slot}, which holds Omamobile now. If the installer said the phone's current slot changed, start the installer again instead."),
+            "Or start the installer again with the phone in Fastboot Mode: it checks the phone again and writes every image again, from the first.".to_string(),
+        ],
+    }
+}
+
+/// [`write_stopped_running_footer`] for a Repair: only the slot's boot
+/// images were being written, `userdata` was not touched, and no slot is
+/// ever made active.
+fn repair_stopped_footer(reach: WriteReach, slot: Slot) -> Vec<String> {
+    let again = "Bring the phone to Fastboot Mode and start the repair again: it checks the phone again and writes every boot image again, from the first. It still does not write userdata.";
+    let kept = "userdata was not written: your account and everything stored on the phone are still there.";
+    match reach {
+        WriteReach::Nothing => vec![
+            "No write reached the phone: the installer sent it nothing that changes it.".to_string(),
+            "You can start the repair again at any time.".to_string(),
+        ],
+        WriteReach::BootImages { done, of, in_doubt } => vec![
+            format!(
+                "The repair stopped while it was writing slot {slot}'s boot images: {done} of {of} were written{}.",
+                if in_doubt { ", and the next one may be partly written" } else { "" }
+            ),
+            kept.to_string(),
+            format!("Slot {slot} is the slot the phone starts from, and its boot images are now partly this release's: the phone may not start until a repair has run through."),
+            again.to_string(),
+        ],
+        // Every boot image was written: the read-back or the restart was
+        // not confirmed. No slot is ever made active
+        _ => vec![
+            format!("Every boot image was written to slot {slot}, and the phone confirmed each one. The restart was not sent, or the phone did not confirm it."),
+            kept.to_string(),
+            format!("If the phone is still in Fastboot Mode, restart it from its Fastboot Mode screen (Start): it starts the slot it runs from, slot {slot}. If the installer said the phone's current slot changed, start the repair again instead."),
+            "Or start the repair again with the phone in Fastboot Mode: it checks the phone again and writes every boot image again, from the first.".to_string(),
+        ],
+    }
 }
 
 /// Why a file was not taken as the factory image. The flow stays at the
@@ -910,7 +1084,7 @@ pub struct AnswerProblem {
     pub message: String,
 }
 
-/// The owner's answers, each within the rules of Omarchy Mobile's
+/// The owner's answers, each within the rules of Omamobile's
 /// `tools/install-phone`. Kept in memory by the front end only; the flow
 /// keeps a summary without the secrets.
 #[derive(Clone)]
@@ -1125,9 +1299,13 @@ pub struct DryRunPlan {
     pub current_slot: String,
     pub bootloader: String,
     pub baseband: Option<String>,
-    /// The factory image that was checked.
-    pub factory_zip: VerifiedFactoryZip,
-    pub answers: AnswersSummary,
+    /// The factory image that was checked. `None` in a Repair, which
+    /// writes no firmware and takes no factory image.
+    pub factory_zip: Option<VerifiedFactoryZip>,
+    /// The owner's answers. `None` in a Repair, which writes no `userdata`.
+    pub answers: Option<AnswersSummary>,
+    /// A Repair: `writes` are the running slot's boot images alone.
+    pub repair: bool,
     /// The writes an install would send, in order, in words.
     pub would: Vec<String>,
     /// Whether the front end walked the release's images through the dry
@@ -1151,6 +1329,14 @@ pub struct DryRunPlan {
     pub other_slot_measured: Option<String>,
     /// The slot flags the measurement changed, each `name: before -> after`.
     pub slot_flags_changed: Vec<String>,
+    /// A release on the running slot (format 2): the slot that is written,
+    /// the one the phone runs from. `None` for format 1 (slot B, made
+    /// active).
+    pub running_slot: Option<Slot>,
+    /// For a release on the running slot: the other slot reads as one that
+    /// has started and can start (`slot-successful` yes, `slot-unbootable`
+    /// no), so it holds a system, which the install leaves as it is.
+    pub other_slot_started: bool,
 }
 
 /// One partition an install writes: what goes there and whether it fits.
@@ -1246,7 +1432,7 @@ pub struct ScreenChoice {
     pub label: String,
 }
 
-/// Words that are not Omarchy Mobile's, with whose they are.
+/// Words that are not Omamobile's, with whose they are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Quote {
     /// Whose words follow, in ours.
@@ -1332,6 +1518,15 @@ pub struct Flow {
     /// a write that ran through for the install link's serial proof
     /// ([`Self::link`]), and nowhere else.
     link_serial: Option<String>,
+    /// A release on the running slot: the slot the phone ran from at the
+    /// first look that passed, which every later look must see again.
+    first_slot: Option<Slot>,
+    /// A release on the running slot: the slot the writes began on, for
+    /// the stop's closing lines.
+    write_running: Option<Slot>,
+    /// A release on the running slot: the slot a write that ran through
+    /// wrote, for the install link.
+    write_slot: Option<Slot>,
 }
 
 fn step(text: impl Into<String>) -> ScreenStep {
@@ -1393,6 +1588,9 @@ impl Flow {
             write_open: false,
             write_reach: None,
             link_serial: None,
+            first_slot: None,
+            write_running: None,
+            write_slot: None,
         };
         // What an earlier run's measurement left, if the front end kept it
         flow.probe_record = flow
@@ -1414,6 +1612,21 @@ impl Flow {
             );
             return flow;
         }
+        // A Repair writes: it is a mode of a flow that may write, and there
+        // is nothing it would show in a dry run that its own confirmation
+        // does not list before anything is written
+        if flow.options.repair && !flow.options.write {
+            flow.stop(
+                StopKind::RepairNeedsWrite,
+                Retry::AfterFix,
+                "A repair is a run that writes",
+                vec![
+                    "This run was asked to repair a phone, and it was not started as a run that may write. A repair writes the boot images of the slot the phone runs from, after it has listed them and you have typed the phone's codename.".into(),
+                    "Start the installer's repair as a run that writes.".into(),
+                ],
+            );
+            return flow;
+        }
         let release = match verify_release(files, trusted) {
             Ok(r) => r,
             Err(e) => {
@@ -1423,7 +1636,7 @@ impl Flow {
                     "This release did not pass its checks",
                     vec![
                         format!("The release's files did not pass their checks, so nothing of them is used ({e})."),
-                        format!("Fetch the release again from {DOWNLOAD}. If it fails the same way, the files are not the ones Omarchy Mobile signed: don't install them, and tell us at {ISSUES}"),
+                        format!("Fetch the release again from {DOWNLOAD}. If it fails the same way, the files are not the ones Omamobile signed: don't install them, and tell us at {ISSUES}"),
                     ],
                 );
                 return flow;
@@ -1451,11 +1664,31 @@ impl Flow {
             flow.release = Some(release);
             return flow;
         }
+        // A Repair writes the running slot's boot images again: a release
+        // that writes slot B and makes it active has no such thing. It needs
+        // no place for answers, since it writes no userdata. It reads the
+        // build index like an install: the phone's bootloader must be one
+        // the release lists, so that a phone back on another Android build
+        // is not mistaken for one a Repair is for
+        if flow.options.repair && !release.manifest().on_running_slot() {
+            flow.stop(
+                StopKind::RepairNotForRelease,
+                Retry::StopsAgain,
+                "This release can't repair a phone",
+                vec![
+                    format!("This release of Omamobile for the {name} ({codename}) is written to slot B and makes slot B the active slot, with Android kept on slot A. A repair is for a release that installs on the slot the phone runs from, and writes that slot's boot images again."),
+                    format!("A phone installed from such a release is put right by installing it again. To repair a phone, use a release made to install on the slot the phone runs from, from {DOWNLOAD}."),
+                ],
+            );
+            flow.release = Some(release);
+            return flow;
+        }
         // A phone written from an image with no place for the answers
         // starts with no account: a flow that writes stops here, before
         // the owner erases a phone for it. A release whose root image
         // offers the install link takes the answers there instead
         if flow.options.write
+            && !flow.options.repair
             && release.manifest().root_image.placeholders.is_empty()
             && release.manifest().install_link.is_none()
         {
@@ -1483,6 +1716,15 @@ impl Flow {
         flow.release = Some(release);
         match index {
             Ok(index) => flow.index = Some(index),
+            Err(None) if flow.options.repair => flow.stop(
+                StopKind::NoBuildIndex,
+                Retry::StopsAgain,
+                "This release can't repair a phone with this installer",
+                vec![
+                    format!("This release carries no list of Google's builds for the {name}, so the installer can't tell whether the phone's bootloader is one this release was made for, and does not repair the phone."),
+                    "It takes a release that carries one.".into(),
+                ],
+            ),
             Err(None) => flow.stop(
                 StopKind::NoBuildIndex,
                 Retry::StopsAgain,
@@ -1547,6 +1789,19 @@ impl Flow {
         !self.options.write
     }
 
+    /// Whether this release installs on the slot the phone runs from
+    /// (manifest format 2), with none of the slot B steps.
+    pub fn on_running_slot(&self) -> bool {
+        self.release
+            .as_ref()
+            .is_some_and(|r| r.manifest().on_running_slot())
+    }
+
+    /// Whether this flow is a Repair ([`FlowOptions::repair`]).
+    pub fn repairs(&self) -> bool {
+        self.options.repair
+    }
+
     /// Whether the release's system image keeps a place for the owner's
     /// answers ([`crate::manifest::RootImage::placeholders`]).
     fn has_place_for_answers(&self) -> bool {
@@ -1556,6 +1811,12 @@ impl Flow {
     }
 
     fn phone_fact(&self) -> PhoneFact {
+        if let (Some((reach, _)), Some(slot)) = (self.write_reach, self.write_running) {
+            if self.options.repair {
+                return PhoneFact::RepairStopped { reach, slot };
+            }
+            return PhoneFact::WriteStoppedRunning { reach, slot };
+        }
         if let Some((reach, on_slot_b)) = self.write_reach {
             return PhoneFact::WriteStopped { reach, on_slot_b };
         }
@@ -1683,6 +1944,18 @@ impl Flow {
             ));
         }
         match self.judge(&report) {
+            // A Repair keeps what is on the phone, and unlocking erases it:
+            // no unlock steps, and no question about them
+            Judged::Locked if self.options.repair => self.stop(
+                StopKind::RepairLocked,
+                Retry::StopsAgain,
+                "The phone's bootloader is locked",
+                vec![
+                    "A repair writes the boot images of the slot the phone runs from, and only an unlocked phone takes them. This phone's bootloader is locked.".into(),
+                    "Unlocking it erases the phone, which is what a repair is there to avoid, so the installer does not show the steps for it here. A phone that runs Omamobile was unlocked to install it; if it is locked now, it most likely runs Android again.".into(),
+                    format!("To install Omamobile on it anyway, use the installer's install, which erases the phone. To ask about this phone, open an issue: {ISSUES}"),
+                ],
+            ),
             Judged::Locked => {
                 // Asked only of a phone about to be shown the unlock steps,
                 // and after every other question
@@ -1696,13 +1969,13 @@ impl Flow {
         Ok(())
     }
 
-    /// The owner's answer to what slot B holds ([`Step::SlotB`]). Omarchy
-    /// Mobile makes the run a reinstall, and the phone the flow just looked
+    /// The owner's answer to what slot B holds ([`Step::SlotB`]). Omamobile
+    /// makes the run a reinstall, and the phone the flow just looked
     /// at is judged again as one, with no new question sent to it: the
     /// bootloader copy, the build, the lock. Android, or not sure, stops
     /// the install with nothing sent and nothing written.
     pub fn answer_slot_b(&mut self, holds: SlotBHolds) -> Result<()> {
-        if self.step != Step::SlotB {
+        if self.step != Step::SlotB || self.on_running_slot() {
             return self.out_of_order("the answer about slot B");
         }
         let Some(report) = self.report.clone() else {
@@ -1730,7 +2003,7 @@ impl Flow {
                 Retry::StopsAgain,
                 "Android runs from slot B",
                 vec![
-                    "You said that Android is on slot B, where an Android system update moved it. Omarchy Mobile is written to slot B, so installing now would overwrite the Android this phone uses.".into(),
+                    "You said that Android is on slot B, where an Android system update moved it. Omamobile is written to slot B, so installing now would overwrite the Android this phone uses.".into(),
                     "Android has to be put back on the first system copy (slot A) first, and slot A made the one the phone starts from. The install guide says how.".into(),
                 ],
             ),
@@ -1742,7 +2015,7 @@ impl Flow {
                     "Find out what is on slot B first",
                     vec![
                         "The installer goes on only once you know what slot B holds: if it is Android, an install would overwrite the Android this phone uses.".into(),
-                        format!("Start the phone from its Fastboot Mode screen (Start) and see what starts: Omarchy Mobile or Android. Then bring it back to Fastboot Mode ({keys}) and start the installer again."),
+                        format!("Start the phone from its Fastboot Mode screen (Start) and see what starts: Omamobile or Android. Then bring it back to Fastboot Mode ({keys}) and start the installer again."),
                         "That restart also matters if an installer made slot B active and the phone has not started since: until it restarts, the phone may still be running the other copy's bootloader, and the version it tells is then that copy's.".into(),
                     ],
                 );
@@ -1760,6 +2033,11 @@ impl Flow {
     /// [`Self::slot_probe_done`]. Nothing is sent to the phone here. `Stop`
     /// ends the install, with nothing more sent.
     pub fn slot_probe(&mut self, answer: ProbeAnswer) -> Result<Option<SlotProbe>> {
+        // A release on the running slot switches no slot: no measurement
+        // and no putting back is ever made for it, whatever the step says
+        if self.on_running_slot() {
+            return self.out_of_order("the answer about the bootloader slots");
+        }
         let (Some(report), Some(pinned)) = (self.report.clone(), self.pinned.clone()) else {
             return self.out_of_order("the answer about the bootloader slots");
         };
@@ -1857,7 +2135,7 @@ impl Flow {
                         Retry::StopsAgain,
                         "The phone's two bootloader copies differ",
                         vec![
-                            format!("The installer measured the phone's second bootloader copy: slot A's is {}, slot B's is {other}. Omarchy Mobile starts from slot B, so both have to be the same version, and they are not.", report.bootloader),
+                            format!("The installer measured the phone's second bootloader copy: slot A's is {}, slot B's is {other}. Omamobile starts from slot B, so both have to be the same version, and they are not.", report.bootloader),
                             "Slot A is the active slot again, and the phone runs its bootloader.".into(),
                             "With different versions the phone may not start from slot B. Google's own tools put the same version on both: the install guide says how.".into(),
                         ],
@@ -1920,6 +2198,9 @@ impl Flow {
             Judged::AskSlotB => self.step = Step::SlotB,
             Judged::OfferProbe => self.step = Step::SlotProbe,
             Judged::OfferPutBack => self.step = Step::SlotProbePutBack,
+            // A Repair needs no factory image and no answers: the dry run
+            // is next
+            Judged::Repair => self.step = Step::DryRun,
             // The owner has the file: nothing is downloaded, so there are no
             // terms for the installer to show
             Judged::Ready { build, same_pair } if self.options.owner_has_factory_zip => {
@@ -1959,8 +2240,8 @@ impl Flow {
             Retry::StopsAgain,
             "This phone runs from its second system copy",
             vec![
-                "This phone is running from its second system copy (slot B). Omarchy Mobile is written there, and Android must stay on the first copy (slot A) as your way back.".into(),
-                "If Omarchy Mobile is already on this phone and you are installing it again, start the installer again and say that this is a reinstall.".into(),
+                "This phone is running from its second system copy (slot B). Omamobile is written there, and Android must stay on the first copy (slot A) as your way back.".into(),
+                "If Omamobile is already on this phone and you are installing it again, start the installer again and say that this is a reinstall.".into(),
                 "If the phone runs Android (it moves to slot B after an Android system update), Android has to be put on slot A first. The install guide says how.".into(),
             ],
         );
@@ -2026,7 +2307,10 @@ impl Flow {
             // Whichever bootloader runs, the active flag may still name the
             // other slot: it is set back before anything else
             if record.phone == report.id {
-                if at_look && self.options.can_probe_slots && report.unlocked {
+                // A release on the running slot switches no slot, so it
+                // does not put slot A back either: the owner does
+                let running = self.on_running_slot();
+                if at_look && self.options.can_probe_slots && report.unlocked && !running {
                     return Judged::OfferPutBack;
                 }
                 let keys = self.keys_fastboot();
@@ -2043,101 +2327,148 @@ impl Flow {
                     "Slot B may still be the active slot",
                     vec![
                         "An earlier run of the installer measured this phone's second bootloader copy and did not finish, so slot B may still be the phone's active slot.".into(),
-                        format!("Make slot A active again first. With Android's fastboot tool, with the phone in Fastboot Mode ({keys}), run \"fastboot --set-active=a\", then \"fastboot reboot-bootloader\". Or start the installer in a run that installs: it offers to do it."),
+                        if running {
+                            format!("Make slot A active again first. With Android's fastboot tool, with the phone in Fastboot Mode ({keys}), run \"fastboot --set-active=a\", then \"fastboot reboot-bootloader\".")
+                        } else {
+                            format!("Make slot A active again first. With Android's fastboot tool, with the phone in Fastboot Mode ({keys}), run \"fastboot --set-active=a\", then \"fastboot reboot-bootloader\". Or start the installer in a run that installs: it offers to do it.")
+                        },
                     ],
                 );
                 return Judged::Stopped;
             }
         }
-        let on_slot_b = report.current_slot == "b";
-        if on_slot_b && !self.options.reinstall {
-            // Fastboot can't tell Omarchy Mobile on slot B from Android
-            // after an update: the owner is asked, where the front end can
-            // ask, once, and only before the phone has been judged ready
-            let asking = self.options.asks_what_slot_b_holds
-                && !self.slot_b_answered
-                && matches!(self.step, Step::Phone { .. } | Step::Unlock { .. });
-            if asking {
-                return Judged::AskSlotB;
-            }
-            self.stop_runs_from_slot_b();
-            return Judged::Stopped;
-        }
-        self.slot_b_bootloader_in_use = false;
         let mut needs_probe = false;
-        let stated_other = self
-            .options
-            .bootloader_slots_match
-            .as_ref()
-            .is_some_and(|stated| *stated != report.bootloader);
-        match &report.slot_bootloaders {
-            Some((a, b)) if a == b => {}
-            Some((a, b)) => {
-                self.stop(
+        if self.on_running_slot() {
+            // A release on the running slot: the one slot rule. Nothing of
+            // slot B's steps, and no bootloader copy to compare, since the
+            // bootloader that answers is the one that starts what is written
+            if let Some(stopped) = self.judge_running_slot(report) {
+                return stopped;
+            }
+            // A Repair writes no firmware, so it needs no factory image and
+            // no baseband. But the phone's bootloader must be one the
+            // release's build index lists: a phone that runs another
+            // Android build (stock again, say) is not one a Repair is for,
+            // and its boot images are not to be overwritten. Then the lock
+            if self.options.repair {
+                let listed = self.index.as_ref().is_some_and(|i| {
+                    i.data()
+                        .builds
+                        .iter()
+                        .any(|b| b.bootloader == report.bootloader)
+                });
+                if !listed {
+                    self.stop(
+                        StopKind::BuildNotListed {
+                            bootloader: report.bootloader.clone(),
+                            baseband: report.baseband.clone().unwrap_or_default(),
+                        },
+                        Retry::StopsAgain,
+                        "This phone's bootloader isn't one this release knows",
+                        vec![
+                            format!("The {name} reports bootloader {}, and no build in the release's list of Google's builds has it. A phone that runs Omamobile from this release has a bootloader the list holds, so the installer does not repair this one.", report.bootloader),
+                            "If the phone runs Android, don't repair it: a repair overwrites the boot images of the slot the phone starts from, and Android's with them.".into(),
+                            format!("If the phone runs Omamobile, use the release it was installed from, or ask at {ISSUES}"),
+                        ],
+                    );
+                    return Judged::Stopped;
+                }
+                return if report.unlocked {
+                    Judged::Repair
+                } else {
+                    Judged::Locked
+                };
+            }
+        } else {
+            let on_slot_b = report.current_slot == "b";
+            if on_slot_b && !self.options.reinstall {
+                // Fastboot can't tell Omamobile on slot B from Android
+                // after an update: the owner is asked, where the front end can
+                // ask, once, and only before the phone has been judged ready
+                let asking = self.options.asks_what_slot_b_holds
+                    && !self.slot_b_answered
+                    && matches!(self.step, Step::Phone { .. } | Step::Unlock { .. });
+                if asking {
+                    return Judged::AskSlotB;
+                }
+                self.stop_runs_from_slot_b();
+                return Judged::Stopped;
+            }
+            self.slot_b_bootloader_in_use = false;
+            let stated_other = self
+                .options
+                .bootloader_slots_match
+                .as_ref()
+                .is_some_and(|stated| *stated != report.bootloader);
+            match &report.slot_bootloaders {
+                Some((a, b)) if a == b => {}
+                Some((a, b)) => {
+                    self.stop(
                     StopKind::BootloaderSlotsDiffer { a: a.clone(), b: b.clone() },
                     Retry::StopsAgain,
                     "The phone's two bootloader copies differ",
                     vec![
-                        format!("The phone keeps two copies of its system (slot A and slot B), each with its own bootloader. Omarchy Mobile starts from slot B, so both have to be the same version, and they are not (A: {a}, B: {b})."),
+                        format!("The phone keeps two copies of its system (slot A and slot B), each with its own bootloader. Omamobile starts from slot B, so both have to be the same version, and they are not (A: {a}, B: {b})."),
                         "With different versions the phone may not start from slot B. Google's own tools put the same version on both: the install guide says how.".into(),
                     ],
                 );
-                return Judged::Stopped;
-            }
-            // The owner's statement about the other slot, which is
-            // install-phone's rule: it must be the version this slot
-            // reports. A statement that is not that version stops first,
-            // whatever else would let the phone past; a run that has the
-            // override too rests on the stricter rule.
-            None if stated_other => {
-                let stated = self
-                    .options
-                    .bootloader_slots_match
-                    .clone()
-                    .unwrap_or_default();
-                let phone = report.bootloader.clone();
-                self.stop(
+                    return Judged::Stopped;
+                }
+                // The owner's statement about the other slot, which is
+                // install-phone's rule: it must be the version this slot
+                // reports. A statement that is not that version stops first,
+                // whatever else would let the phone past; a run that has the
+                // override too rests on the stricter rule.
+                None if stated_other => {
+                    let stated = self
+                        .options
+                        .bootloader_slots_match
+                        .clone()
+                        .unwrap_or_default();
+                    let phone = report.bootloader.clone();
+                    self.stop(
                     StopKind::BootloaderSlotsStatedOther { stated: stated.clone(), phone: phone.clone() },
                     Retry::StopsAgain,
                     "The bootloader version that was stated is not this phone's",
                     vec![
                         format!("This run was started with the statement that the bootloader version read from the phone's other system copy is {stated}, the same as the copy in use. The copy in use has another version: the phone reports {phone}."),
                         "If the version was mistyped, start the installer again with the version that was read from the phone.".into(),
-                        format!("If {stated} is what was read from the other copy, the two copies differ, and Omarchy Mobile can't be installed on this phone as it is. Don't write a bootloader by hand: a wrong one can leave the phone unable to start. Ask at {ISSUES}"),
+                        format!("If {stated} is what was read from the other copy, the two copies differ, and Omamobile can't be installed on this phone as it is. Don't write a bootloader by hand: a wrong one can leave the phone unable to start. Ask at {ISSUES}"),
                     ],
                 );
-                return Judged::Stopped;
-            }
-            // A reinstall on a phone that runs from slot B: the version it
-            // tells is the copy it runs, slot B's, which is the one an
-            // install from slot B starts with, and the install switches no
-            // slot (decided by the maintainer on 2026-11-13). Nobody's word
-            // about slot A is needed, and none is taken.
-            None if on_slot_b && self.options.reinstall => {
-                self.slot_b_bootloader_in_use = true;
-            }
-            None if self.options.bootloader_slots_match.is_some() => {
-                self.slots_on_owners_word = true;
-            }
-            // The maintainer's override: this stop and no other. The flow
-            // ends at a dry run, and the session it opens refuses the
-            // override unless every write is held back.
-            None if self.options.maintainer_skip_bootloader_slot_check => {
-                self.slot_check_skipped = true;
-            }
-            // Measured in this run, on this phone, from the slot it runs
-            // from, and the copy in use still has the version it had
-            None if self.measured.as_ref().is_some_and(|m| {
-                m.phone == report.id
-                    && report.current_slot == m.first.to_string()
-                    && m.version == report.bootloader
-            }) => {}
-            // It can be measured: every other stop comes first, and the
-            // owner is asked at the end of this look
-            None if at_look && self.probe_allowed(report) => needs_probe = true,
-            None => {
-                self.stop_slots_unknown(report);
-                return Judged::Stopped;
+                    return Judged::Stopped;
+                }
+                // A reinstall on a phone that runs from slot B: the version it
+                // tells is the copy it runs, slot B's, which is the one an
+                // install from slot B starts with, and the install switches no
+                // slot (decided by the maintainer on 2026-11-13). Nobody's word
+                // about slot A is needed, and none is taken.
+                None if on_slot_b && self.options.reinstall => {
+                    self.slot_b_bootloader_in_use = true;
+                }
+                None if self.options.bootloader_slots_match.is_some() => {
+                    self.slots_on_owners_word = true;
+                }
+                // The maintainer's override: this stop and no other. The flow
+                // ends at a dry run, and the session it opens refuses the
+                // override unless every write is held back.
+                None if self.options.maintainer_skip_bootloader_slot_check => {
+                    self.slot_check_skipped = true;
+                }
+                // Measured in this run, on this phone, from the slot it runs
+                // from, and the copy in use still has the version it had
+                None if self.measured.as_ref().is_some_and(|m| {
+                    m.phone == report.id
+                        && report.current_slot == m.first.to_string()
+                        && m.version == report.bootloader
+                }) => {}
+                // It can be measured: every other stop comes first, and the
+                // owner is asked at the end of this look
+                None if at_look && self.probe_allowed(report) => needs_probe = true,
+                None => {
+                    self.stop_slots_unknown(report);
+                    return Judged::Stopped;
+                }
             }
         }
         let Some(baseband) = report.baseband.clone() else {
@@ -2194,9 +2525,9 @@ impl Flow {
                         newer_tested: Some(newer.clone()),
                     },
                     Retry::AfterFix,
-                    "This phone's Android build hasn't been tested with Omarchy Mobile",
+                    "This phone's Android build hasn't been tested with Omamobile",
                     vec![
-                        format!("This phone's bootloader and baseband match Google's build {build}, but no Omarchy Mobile release has been tested with that build's firmware, so the installer does not use it."),
+                        format!("This phone's bootloader and baseband match Google's build {build}, but no Omamobile release has been tested with that build's firmware, so the installer does not use it."),
                         format!("The list has a newer build that was tested: {newer}. If Android offers an update to it, install it (Settings > System > System update) and start the installer again."),
                         after_update.into(),
                     ],
@@ -2212,11 +2543,11 @@ impl Flow {
                         newer_tested: None,
                     },
                     Retry::StopsAgain,
-                    "This phone's Android build has not been tested with Omarchy Mobile yet",
+                    "This phone's Android build has not been tested with Omamobile yet",
                     vec![
-                        format!("This phone's bootloader and baseband match Google's build {build}. That build has not been tested with Omarchy Mobile yet, and the installer uses a build only after a release was tested with it."),
+                        format!("This phone's bootloader and baseband match Google's build {build}. That build has not been tested with Omamobile yet, and the installer uses a build only after a release was tested with it."),
                         "Nothing you can install today changes that. No newer build in the release's list was tested either, so an Android update does not help.".into(),
-                        format!("What you can do is wait: once build {build} has been tested, a later release of Omarchy Mobile lists it as tested, and the installer then goes on with this phone as it is. To ask about it, or to see whether someone already has, use the project's issue tracker: {ISSUES}"),
+                        format!("What you can do is wait: once build {build} has been tested, a later release of Omamobile lists it as tested, and the installer then goes on with this phone as it is. To ask about it, or to see whether someone already has, use the project's issue tracker: {ISSUES}"),
                     ],
                 );
                 return Judged::Stopped;
@@ -2235,6 +2566,66 @@ impl Flow {
         }
     }
 
+    /// A release on the running slot: the phone's current slot must be one
+    /// the release accepts, and the one the first look saw. `Some`: it
+    /// stopped. Never advice to switch the slot by hand: that would start
+    /// the other slot's bootloader, at a version nothing here has read.
+    fn judge_running_slot(&mut self, report: &PhoneReport) -> Option<Judged> {
+        let (name, _) = self.names();
+        let accepted: Vec<String> = self
+            .release
+            .as_ref()
+            .map(|r| {
+                r.manifest()
+                    .accepted_slots()
+                    .iter()
+                    .map(|s| s.name().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current = Slot::parse(&report.current_slot);
+        if let (Some(first), Some(now)) = (self.first_slot, current) {
+            if first != now {
+                self.stop(
+                    StopKind::CurrentSlotChanged {
+                        was: first.name().into(),
+                        now: now.name().into(),
+                    },
+                    Retry::AfterFix,
+                    "The phone now runs from its other slot",
+                    vec![
+                        format!("When the installer first looked, the {name} ran from slot {first}. Now it runs from slot {now}. This release is written to the slot the phone runs from, so the installer stops rather than write a slot it did not check."),
+                        "That happens when the phone restarts into its other slot, or a slot was made active by hand in the meantime. Start the installer again: it looks at the phone as it is now.".into(),
+                    ],
+                );
+                return Some(Judged::Stopped);
+            }
+        }
+        let Some(slot) = current.filter(|s| accepted.iter().any(|a| a == s.name())) else {
+            let list = accepted
+                .iter()
+                .map(|s| format!("slot {s}"))
+                .collect::<Vec<_>>()
+                .join(" or ");
+            self.stop(
+                StopKind::CurrentSlotNotAccepted {
+                    slot: report.current_slot.clone(),
+                    accepted: accepted.clone(),
+                },
+                Retry::StopsAgain,
+                "This release can't be installed on the slot this phone runs from yet",
+                vec![
+                    format!("The {name} keeps two copies of its system, slot A and slot B, and runs from one of them; Omamobile is written to the one it runs from. This phone runs from slot {}, and this release installs only on {list} for now: installing on slot {} is not supported yet.", report.current_slot, report.current_slot),
+                    "A phone runs from slot B after an Android system update. Don't make the other slot active by hand to get past this stop: that starts the other slot's bootloader, at a version the installer has not read, and can leave the phone unable to start.".into(),
+                    format!("A later release may install on slot {}. To ask about this phone, open an issue: {ISSUES}", report.current_slot),
+                ],
+            );
+            return Some(Judged::Stopped);
+        };
+        self.first_slot.get_or_insert(slot);
+        None
+    }
+
     /// Whether the other bootloader slot of this phone may be measured: the
     /// release's descriptor and the device list allow it, this is a run that
     /// installs in a front end that can do the restarts, and the phone is a
@@ -2245,7 +2636,7 @@ impl Flow {
         let (_, codename) = self.names();
         self.release
             .as_ref()
-            .is_some_and(|r| r.rules().bootloader_slot_probe)
+            .is_some_and(|r| r.rules().bootloader_slot_probe && !r.manifest().on_running_slot())
             && SLOT_PROBE_DEVICES.contains(&codename.as_str())
             && self.options.can_probe_slots
             && self.options.write
@@ -2267,7 +2658,7 @@ impl Flow {
         let why = if !probe_declared {
             "Reading the other copy's version means making that copy the active one, restarting into it and switching back. The installer does not do that to this phone model yet.".to_string()
         } else if report.current_slot == "a" && slot_b_reads_as_started(&report.slot_flags) {
-            "This release lets the installer measure the other copy on a first install, by making it the active one, restarting into it and switching back. This phone's slot B reads as a slot that has started and can start again, which is what an earlier install of Omarchy Mobile sent back to slot A looks like, and also Android after a system update; the installer can't tell the two apart, so it measures neither. If Omarchy Mobile is on slot B, start it from there and install again as a reinstall.".to_string()
+            "This release lets the installer measure the other copy on a first install, by making it the active one, restarting into it and switching back. This phone's slot B reads as a slot that has started and can start again, which is what an earlier install of Omamobile sent back to slot A looks like, and also Android after a system update; the installer can't tell the two apart, so it measures neither. If Omamobile is on slot B, start it from there and install again as a reinstall.".to_string()
         } else if !(self.options.write && self.options.can_probe_slots) || self.options.reinstall {
             "This release lets the installer measure the other copy on a first install, by making it the active one, restarting into it and switching back, with your yes. That writes the bootloader's slot flags, so a dry run does not do it, and neither does a front end that can't restart the phone: the command-line tool's \"install --write\" and the desktop app do, before anything is written.".to_string()
         } else {
@@ -2278,7 +2669,7 @@ impl Flow {
             Retry::StopsAgain,
             "The installer can't check the phone's second bootloader copy",
             vec![
-                format!("The phone keeps two copies of its system (slot A and slot B), each with its own bootloader. Omarchy Mobile starts from slot B, so slot B's bootloader has to be the same version as slot A's, and this phone only tells the version of the copy in use ({}).", report.bootloader),
+                format!("The phone keeps two copies of its system (slot A and slot B), each with its own bootloader. Omamobile starts from slot B, so slot B's bootloader has to be the same version as slot A's, and this phone only tells the version of the copy in use ({}).", report.bootloader),
                 why,
                 format!("If the two copies differ, the phone may not start from slot B, so the installer stops rather than guess. To ask about this phone, open an issue: {ISSUES}"),
             ],
@@ -2614,11 +3005,22 @@ impl Flow {
         {
             None
         } else {
-            Some(root_answers(
+            // A release on the running slot records the slot it is written
+            // to, for the phone's kernel updates (`SLOT=` in boot-update.conf)
+            let slot =
+                if release.manifest().on_running_slot() {
+                    Some(self.first_slot.ok_or_else(|| {
+                        Error::Refused("the phone's slot is not known yet".into())
+                    })?)
+                } else {
+                    None
+                };
+            Some(root_answers_on(
                 release,
                 answers,
                 self.options.owner_ssh_key.as_deref(),
                 salt,
+                slot,
             )?)
         };
         self.answers = Some(answers.summary());
@@ -2657,6 +3059,9 @@ impl Flow {
                 );
                 return Ok(None);
             }
+            // Only `judge` of a Repair says so, and a Repair needs nothing
+            // more of the phone here
+            Judged::Repair => {}
             Judged::Ready { build, .. } => {
                 if self.zip.as_ref().is_none_or(|z| z.build != build.build) {
                     self.stop(
@@ -2677,19 +3082,27 @@ impl Flow {
             .release
             .clone()
             .expect("a flow past the warning has a release");
+        let slot_b = !self.on_running_slot();
+        let repair = self.options.repair;
         let options = PhoneOptions {
-            reinstall: self.options.reinstall,
+            reinstall: self.options.reinstall && slot_b,
             // The owner's statement, if one was made: the session compares
             // it with the phone again, as `judge` just did
-            bootloader_slots_confirmed: self.options.bootloader_slots_match.clone(),
+            bootloader_slots_confirmed: self
+                .options
+                .bootloader_slots_match
+                .clone()
+                .filter(|_| slot_b),
             // Taken only by a session that holds every write back, which
             // is the only kind `connect_pinned` opens
             maintainer_skip_bootloader_slot_check: self.slot_check_skipped,
             // What this run measured, compared again by the session
-            other_slot_measured: self.measured.clone(),
+            other_slot_measured: self.measured.clone().filter(|_| slot_b),
             // So that the dry run checks the image with the key against
-            // its partition, as the write will send it
+            // its partition, as the write will send it. A Repair keeps it
+            // too: rescue SSH is the way into a phone whose root does not start
             owner_ssh_key: self.options.owner_ssh_key.clone(),
+            repair,
         };
         let opened = match Session::connect_pinned(transport, &release, &report.id, options).await {
             // The answers walk through the dry run too: it checks the image
@@ -2756,9 +3169,13 @@ impl Flow {
             return self.out_of_order("the dry run's end");
         }
         let ours = self.release.as_ref().map(|r| r.id());
-        if !session.is_dry_run() || Some(session.release_id()) != ours {
+        if !session.is_dry_run()
+            || Some(session.release_id()) != ours
+            || session.repairs() != self.options.repair
+        {
             return Err(Error::Refused("not the dry run this install opened".into()));
         }
+        let repair = self.options.repair;
         // Once skipped, on any look at the phone, the whole run says so
         self.slot_check_skipped |= session.slot_check_skipped();
         let walked = session.is_done();
@@ -2788,18 +3205,48 @@ impl Flow {
             session.plan()
         };
         let facts = session.facts().clone();
-        let (Some(factory_zip), Some(answers)) = (self.zip.clone(), self.answers.clone()) else {
+        let running_slot = session.running_slot();
+        let other_slot_started = running_slot.is_some_and(|slot| {
+            self.report.as_ref().is_some_and(|r| {
+                let flag = |name: &str| {
+                    r.slot_flags
+                        .iter()
+                        .find(|(k, _)| *k == format!("slot-{name}:{}", slot.other()))
+                        .map(|(_, v)| v.as_str())
+                };
+                flag("successful") == Some("yes") && flag("unbootable") != Some("yes")
+            })
+        });
+        // An install has both; a Repair neither, since it writes no
+        // firmware and no userdata
+        let (factory_zip, answers) = (self.zip.clone(), self.answers.clone());
+        if !repair && (factory_zip.is_none() || answers.is_none()) {
             return self.out_of_order("the dry run's end");
-        };
+        }
         // Each partition with its sizes on this phone, for the confirmation
         let mut writes = Vec::new();
-        if let (true, Some(release), Some(walk)) =
-            (walked, self.release.as_ref(), session.userdata_walk())
-        {
+        if let (true, true, Some(release)) = (repair, walked, self.release.as_ref()) {
+            // The running slot's boot images, and nothing else
             let m = release.manifest();
             for (w, size) in m.boot_writes.iter().zip(session.boot_partition_sizes()) {
                 writes.push(PlannedWrite {
-                    partition: w.partition.name().to_string(),
+                    partition: w.partition(facts.target_slot).name().to_string(),
+                    source: w.source.clone(),
+                    bytes: w.size,
+                    partition_bytes: *size,
+                    pieces: None,
+                });
+            }
+        } else if let (false, true, Some(release), Some(walk)) = (
+            repair,
+            walked,
+            self.release.as_ref(),
+            session.userdata_walk(),
+        ) {
+            let m = release.manifest();
+            for (w, size) in m.boot_writes.iter().zip(session.boot_partition_sizes()) {
+                writes.push(PlannedWrite {
+                    partition: w.partition(facts.target_slot).name().to_string(),
                     source: w.source.clone(),
                     bytes: w.size,
                     partition_bytes: *size,
@@ -2822,6 +3269,7 @@ impl Flow {
             baseband: facts.baseband,
             factory_zip,
             answers,
+            repair,
             would,
             images_walked: walked,
             slot_check_skipped: self.slot_check_skipped,
@@ -2829,6 +3277,8 @@ impl Flow {
             slot_b_bootloader_in_use: self.slot_b_bootloader_in_use,
             other_slot_measured: self.measured.as_ref().map(|m| m.version().to_string()),
             slot_flags_changed: self.probe_changed.clone(),
+            running_slot,
+            other_slot_started,
         };
         if !self.options.write {
             self.step = Step::Done(plan);
@@ -2846,10 +3296,17 @@ impl Flow {
                 StopKind::ImagesNotChecked,
                 Retry::AfterFix,
                 "The release's images are not all on this computer",
-                vec![
-                    "An install writes the release's boot images and its system image. They were not all found beside the release's other files, so none of them was checked, and the installer does not ask you to confirm a write it has not checked.".into(),
-                    format!("Fetch the whole release from {DOWNLOAD}: its images directory, and the system image (.img.zst) beside it."),
-                ],
+                if repair {
+                    vec![
+                        "A repair writes the release's boot images. They were not all found beside the release's other files, so none of them was checked, and the installer does not ask you to confirm a write it has not checked.".into(),
+                        format!("Fetch the whole release from {DOWNLOAD}: its images directory."),
+                    ]
+                } else {
+                    vec![
+                        "An install writes the release's boot images and its system image. They were not all found beside the release's other files, so none of them was checked, and the installer does not ask you to confirm a write it has not checked.".into(),
+                        format!("Fetch the whole release from {DOWNLOAD}: its images directory, and the system image (.img.zst) beside it."),
+                    ]
+                },
             );
         } else {
             self.step = Step::Confirm(plan);
@@ -2871,7 +3328,10 @@ impl Flow {
                 StopKind::NotConfirmed,
                 Retry::Whenever,
                 "Not confirmed",
-                vec![format!("What was typed is not the phone's codename ({codename}), so the install stops here. Nothing was written.")],
+                vec![format!(
+                    "What was typed is not the phone's codename ({codename}), so the {} stops here. Nothing was written.",
+                    if self.options.repair { "repair" } else { "install" }
+                )],
             );
             return Ok(());
         }
@@ -2917,6 +3377,9 @@ impl Flow {
                 "the phone's codename was not typed in this run: nothing is written".into(),
             ));
         }
+        let repair = self.options.repair;
+        // Every write needs the verified build index, a Repair's too (its
+        // bootloader is looked up there)
         let (Some(release), Some(_), Some(pinned)) = (
             self.release.clone(),
             self.index.as_ref(),
@@ -2931,6 +3394,21 @@ impl Flow {
                 "the release's images were not checked in this run: nothing is written".into(),
             ));
         };
+        // What the owner confirmed for a Repair is the boot images alone,
+        // and what they confirmed for an install is not a Repair
+        if plan.repair != repair
+            || (repair
+                && (!release.manifest().on_running_slot()
+                    || plan.writes.len() != release.manifest().boot_writes.len()
+                    || plan
+                        .writes
+                        .iter()
+                        .any(|w| w.partition == release.manifest().root_image.partition.name())))
+        {
+            return Err(Error::Refused(
+                "the plan the owner confirmed is not this run's: nothing is written".into(),
+            ));
+        }
         let report = probe(&mut transport).await?;
         match self.judge(&report) {
             Judged::Stopped => return Ok(None),
@@ -2951,6 +3429,7 @@ impl Flow {
                 );
                 return Ok(None);
             }
+            Judged::Repair => {}
             Judged::Ready { build, .. } => {
                 if self.zip.as_ref().is_none_or(|z| z.build != build.build) {
                     self.stop(
@@ -2968,20 +3447,37 @@ impl Flow {
         }
         let on_slot_b = report.current_slot == "b";
         self.report = Some(report);
+        let slot_b = !self.on_running_slot();
         let options = PhoneOptions {
-            reinstall: self.options.reinstall,
+            reinstall: self.options.reinstall && slot_b,
             // As in the dry run: compared with the phone once more, by the
             // session that writes, before its first write
-            bootloader_slots_confirmed: self.options.bootloader_slots_match.clone(),
+            bootloader_slots_confirmed: self
+                .options
+                .bootloader_slots_match
+                .clone()
+                .filter(|_| slot_b),
             maintainer_skip_bootloader_slot_check: false,
-            other_slot_measured: self.measured.clone(),
+            other_slot_measured: self.measured.clone().filter(|_| slot_b),
             owner_ssh_key: self.options.owner_ssh_key.clone(),
+            repair,
         };
         // Every condition above held: the one token there is, for the one
         // session that writes. Nothing else in any crate can make one.
         let token = WriteToken(());
         let opened =
             match Session::connect_writing(transport, &release, &pinned, options, token).await {
+                // A Repair: the boot images alone, with no answers and no
+                // userdata. The session must say it is one
+                Ok(session) if repair => {
+                    if session.repairs() {
+                        Ok(session)
+                    } else {
+                        Err(Error::Refused(
+                            "the session is not a repair: nothing is written".into(),
+                        ))
+                    }
+                }
                 // The answers the owner gave in this run, as the image's
                 // blocks: the session takes the root image only with them,
                 // and checks that before the first write
@@ -3006,10 +3502,28 @@ impl Flow {
                 Err(e) => Err(e),
             };
         match opened {
+            // The session must write the slot this run checked, and the
+            // plan the owner confirmed named
+            Ok(session) if session.running_slot() != plan_running(&self.step) => {
+                let e = Error::Refused(
+                    "the session is not on the slot the owner confirmed: nothing is written".into(),
+                );
+                self.stop(
+                    StopKind::WriteRefused(e.clone()),
+                    Retry::AfterFix,
+                    "The install stopped before anything was written",
+                    vec![format!(
+                        "The checks a write starts with did not pass ({e})."
+                    )],
+                );
+                drop(session);
+                Ok(None)
+            }
             Ok(session) => {
                 self.write_open = true;
                 // From here a stop says how far the writes got
                 self.write_reach = Some((WriteReach::Nothing, on_slot_b));
+                self.write_running = session.running_slot();
                 Ok(Some(session))
             }
             Err(e) => {
@@ -3056,10 +3570,11 @@ impl Flow {
         self.stop(
             StopKind::WriteInterrupted(error.clone()),
             Retry::Whenever,
-            if reach == WriteReach::Nothing {
-                "The install stopped before anything was written"
-            } else {
-                "The install stopped partway"
+            match (reach == WriteReach::Nothing, self.options.repair) {
+                (true, false) => "The install stopped before anything was written",
+                (false, false) => "The install stopped partway",
+                (true, true) => "The repair stopped before anything was written",
+                (false, true) => "The repair stopped partway",
             },
             vec![
                 format!("The install did not run through ({error})."),
@@ -3088,7 +3603,12 @@ impl Flow {
         self.write_open = false;
         self.write_reach = None;
         self.link_serial = Some(session.serial().to_string());
-        self.step = Step::Installed(plan.clone());
+        self.write_slot = session.running_slot();
+        self.step = if self.options.repair {
+            Step::Repaired(plan.clone())
+        } else {
+            Step::Installed(plan.clone())
+        };
         Ok(session.into_transport())
     }
 
@@ -3150,7 +3670,11 @@ impl Flow {
             .ok_or_else(|| Error::Refused("the factory image is not in the index".into()))?;
         let sha256 = omamobile_link::digest::from_hex32(&build.sha256)
             .ok_or_else(|| Error::Refused("the index's SHA-256 is not one".into()))?;
-        let valid = crate::link::link_answers(answers, extras, salt)?;
+        // A release on the running slot: the phone is told which slot was
+        // written, for its kernel updates (`SLOT=`)
+        let slot = self.write_slot.filter(|_| self.on_running_slot());
+        let valid = crate::link::link_answers_on(answers, extras, salt, slot)?;
+        let slot = slot.map(|s| s.name().to_string());
         let (name, codename) = self.names();
         Ok(crate::link::LinkFlow::new(crate::link::LinkStart {
             serial,
@@ -3167,7 +3691,25 @@ impl Flow {
             token: None,
             backup_place,
             version: version.to_string(),
+            slot,
         }))
+    }
+
+    /// The confirmation's line about this computer's SSH key, when the run
+    /// was handed one: the image that carries the initramfs is written with
+    /// it appended.
+    fn keyed_image_line(&self) -> Option<String> {
+        let release = self.release.as_ref()?;
+        self.options.owner_ssh_key.as_ref()?;
+        let at = crate::fastboot::ramdisk_write(release.manifest())?;
+        let slot = self
+            .report
+            .as_ref()
+            .and_then(|p| Slot::parse(&p.current_slot))
+            .filter(|_| release.manifest().on_running_slot())
+            .unwrap_or(Slot::B);
+        let name = release.manifest().boot_writes[at].partition(slot);
+        Some(format!("{} is written with this computer's SSH public key added to the initramfs it carries, after the release's own files, as Omamobile's install-phone adds it, so that the phone's rescue SSH lets this computer in. Every other byte written is the release's.", name.name()))
     }
 
     /// The current step as text. See [`Screen`].
@@ -3178,6 +3720,11 @@ impl Flow {
             .release
             .as_ref()
             .map(|r| r.manifest().label.clone())
+            .unwrap_or_default();
+        let kernel_release = self
+            .release
+            .as_ref()
+            .map(|r| r.manifest().kernel_release.clone())
             .unwrap_or_default();
         let mut s = Screen {
             state: "",
@@ -3203,17 +3750,38 @@ impl Flow {
             extras: false,
             action: "none",
         };
-        let developer_options = String::from("In Settings > About phone, tap \"Build number\" seven times. Then in Settings > System > Developer options, switch on \"OEM unlocking\". If it is greyed out, connect the phone to the internet once (it stays grey until then after a reset); if it is still grey, the phone is most likely locked to its carrier and can't run Omarchy Mobile.");
+        let developer_options = String::from("In Settings > About phone, tap \"Build number\" seven times. Then in Settings > System > Developer options, switch on \"OEM unlocking\". If it is greyed out, connect the phone to the internet once (it stays grey until then after a reset); if it is still grey, the phone is most likely locked to its carrier and can't run Omamobile.");
         match &self.step {
+            Step::Warning if self.options.repair => {
+                s.state = "warning";
+                s.action = "acknowledge";
+                s.title = "Repair: read this once".into();
+                s.body = vec!["It is the only warning; nothing will ask again.".into()];
+                s.steps = vec![
+                    step(format!("A repair is for a {name} that runs Omamobile and no longer starts, for example after a kernel update: it writes this release's boot images again to the slot the phone runs from, then restarts the phone. It needs the phone unlocked and in Fastboot Mode: {keys}.")),
+                    step(REPAIR_ANDROID),
+                    step(REPAIR_KEEPS),
+                    step(format!(
+                        "The boot images written are this release's ({label}). {}",
+                        repair_kernel_words(&kernel_release)
+                    )),
+                    step(format!("{REPAIR_WAY_BACK} {GO_BACK_TO_ANDROID}")),
+                ];
+                s.footer = vec!["Nothing is asked of the phone until you accept.".into()];
+            }
             Step::Warning => {
                 s.state = "warning";
                 s.action = "acknowledge";
                 s.title = "Read this once".into();
                 s.body = vec!["It is the only warning; nothing will ask again.".into()];
                 s.steps = vec![
-                    step("The phone is erased. Everything on it is lost: photos, messages, apps, accounts and two-factor codes. Copy off what you want to keep first. If its bootloader is still locked, unlocking it (the next step) is what erases it, before anything of Omarchy Mobile is written."),
-                    step(format!("Omarchy Mobile replaces Android as the phone's system. There are no Google apps and no Play Store, and Android apps don't run on it. This release is a {label}: some things a phone normally does are missing or unfinished. The list for this phone: https://omamobile.org/devices/{codename}")),
-                    step("You can go back. Android stays on the phone, unused, as a quick way back, and Google's own tools can put the phone back as it was sold. The install guide's \"Going back to Android\" has the steps."),
+                    step("The phone is erased. Everything on it is lost: photos, messages, apps, accounts and two-factor codes. Copy off what you want to keep first. If its bootloader is still locked, unlocking it (the next step) is what erases it, before anything of Omamobile is written."),
+                    step(format!("Omamobile replaces Android as the phone's system. There are no Google apps and no Play Store, and Android apps don't run on it. This release is a {label}: some things a phone normally does are missing or unfinished. The list for this phone: https://omamobile.org/devices/{codename}")),
+                    if self.on_running_slot() {
+                        step(format!("{ANDROID_REPLACED} {GO_BACK_TO_ANDROID}"))
+                    } else {
+                        step("You can go back. Android stays on the phone, unused, as a quick way back, and Google's own tools can put the phone back as it was sold. The install guide's \"Going back to Android\" has the steps.")
+                    },
                 ];
                 s.footer = vec!["Nothing is asked of the phone until you accept.".into()];
             }
@@ -3235,10 +3803,10 @@ impl Flow {
                 s.action = "slot-b";
                 s.title = "What is on this phone's slot B?".into();
                 s.body = vec![
-                    format!("The {name} is running from its second system copy (slot B). Omarchy Mobile is installed on slot B, and Android is kept on the first copy (slot A) as the way back."),
-                    "A phone runs from slot B for one of two reasons: Omarchy Mobile was installed on it before, or Android moved there with a system update (an update is written to the other copy, and the phone then starts from it). From Fastboot Mode the installer can't tell which, so it asks you.".into(),
-                    "If Omarchy Mobile is on slot B, the installer installs it again there: it writes slot B's boot partitions and userdata again, and the phone keeps starting from slot B. It switches no slot, so the bootloader the phone runs now, slot B's, is the one it will start with, and the installer checks that one.".into(),
-                    "If you say Omarchy Mobile and slot B holds Android, the install overwrites the Android this phone is using. What is left on slot A is the Android from before the update, which may no longer start; getting the phone back to Android may then take Google's own tools and factory image.".into(),
+                    format!("The {name} is running from its second system copy (slot B). Omamobile is installed on slot B, and Android is kept on the first copy (slot A) as the way back."),
+                    "A phone runs from slot B for one of two reasons: Omamobile was installed on it before, or Android moved there with a system update (an update is written to the other copy, and the phone then starts from it). From Fastboot Mode the installer can't tell which, so it asks you.".into(),
+                    "If Omamobile is on slot B, the installer installs it again there: it writes slot B's boot partitions and userdata again, and the phone keeps starting from slot B. It switches no slot, so the bootloader the phone runs now, slot B's, is the one it will start with, and the installer checks that one.".into(),
+                    "If you say Omamobile and slot B holds Android, the install overwrites the Android this phone is using. What is left on slot A is the Android from before the update, which may no longer start; getting the phone back to Android may then take Google's own tools and factory image.".into(),
                     "If you don't know, say so: the installer then tells you how to find out.".into(),
                 ];
                 s.choices = SlotBHolds::ALL
@@ -3262,7 +3830,7 @@ impl Flow {
                     .map(|r| r.bootloader.clone())
                     .unwrap_or_default();
                 s.body = vec![
-                    format!("The {name} keeps two copies of its system, slot A and slot B, each with its own bootloader. Android runs from slot A, whose bootloader is {version}. Omarchy Mobile is written to slot B, and the install ends by making slot B the one the phone starts from, so slot B's bootloader has to be the same version. This phone tells the version of the copy it runs only."),
+                    format!("The {name} keeps two copies of its system, slot A and slot B, each with its own bootloader. Android runs from slot A, whose bootloader is {version}. Omamobile is written to slot B, and the install ends by making slot B the one the phone starts from, so slot B's bootloader has to be the same version. This phone tells the version of the copy it runs only."),
                     "The installer can measure slot B's version itself. It makes slot B the active slot and restarts the phone into slot B's bootloader, reads the version there, then makes slot A the active slot again and restarts back. The phone restarts into its bootloader twice, showing its Fastboot Mode screen each time; it does not start Android or anything else. How long a restart takes has not been timed on a real phone yet: the installer waits up to a minute and a half for each.".into(),
                     "Nothing is written to the phone's partitions. What changes is the bootloader's own record of which slot to start (its slot flags), which the installer sets back to slot A. Starting a slot's bootloader can also change that slot's flags; the installer reads them before and after, shows what changed, and stops if slot A could not start.".into(),
                     "The risk: this starts slot B's bootloader before its version is known, and checking that version is the reason for the measurement. If slot B's bootloader does not start, or the phone starts an operating system instead of staying in Fastboot Mode, it may not come back by itself. The way back is below; read it before you answer.".into(),
@@ -3349,10 +3917,12 @@ impl Flow {
                 });
                 s.body = vec![
                     format!("The {name} is in Fastboot Mode, and its bootloader is still locked."),
-                    if self.slot_check_skipped {
+                    if self.on_running_slot() {
+                        format!("The installer has checked what it can before you erase anything: this is the right model, it runs from slot {}, the slot this release is written to, and this release was tested with its Android build.", self.first_slot.map(|s| s.name()).unwrap_or("a"))
+                    } else if self.slot_check_skipped {
                         "The installer has checked what it can before you erase anything: this is the right model, it runs from slot A or is a reinstall, and this release was tested with its Android build. Its second bootloader copy was not checked.".into()
                     } else if self.slot_b_bootloader_in_use {
-                        format!("The installer has checked what it can before you erase anything: this is the right model, it runs from slot B and you said slot B holds Omarchy Mobile (a reinstall), and this release was tested with its Android build. The bootloader it reports is {SLOT_B_BOOTLOADER_IN_USE}.")
+                        format!("The installer has checked what it can before you erase anything: this is the right model, it runs from slot B and you said slot B holds Omamobile (a reinstall), and this release was tested with its Android build. The bootloader it reports is {SLOT_B_BOOTLOADER_IN_USE}.")
                     } else if self.slots_on_owners_word {
                         "The installer has checked what it can before you erase anything: this is the right model, it runs from slot A or is a reinstall, and this release was tested with its Android build. Its second bootloader copy was not read by the installer: that it matches the first is the statement this run was started with.".into()
                     } else if self.probe_pending {
@@ -3398,11 +3968,11 @@ impl Flow {
                 s.title = "Google's terms for the factory image".into();
                 s.body = vec![
                     format!("The phone's Wi-Fi, Bluetooth, sound, camera and modem need files that only Google may hand out. They are in Google's \"factory image\" for the phone. This phone's bootloader and baseband match Google's build {}, which release {} was tested with, and the installer can download that image for you from Google's own server.", build.build, build.tested_with.as_deref().unwrap_or("")),
-                    "Google's page says these files are for use only on your own Pixel, and Google does not allow them to be redistributed. So the installer downloads them straight from Google to this computer, for this phone, and Omarchy Mobile does not host them or pass them on.".into(),
+                    "Google's page says these files are for use only on your own Pixel, and Google does not allow them to be redistributed. So the installer downloads them straight from Google to this computer, for this phone, and Omamobile does not host them or pass them on.".into(),
                     "Before Google's download page hands out a factory image, it asks you to accept Google's terms. The installer asks you the same here, and downloads nothing until you accept.".into(),
                 ];
                 s.quote = Some(Quote {
-                    intro: "From Google's download page (the link below). These are Google's words, not Omarchy Mobile's:".into(),
+                    intro: "From Google's download page (the link below). These are Google's words, not Omamobile's:".into(),
                     lines: GOOGLE_TERMS.iter().map(|l| l.to_string()).collect(),
                     after: vec![GOOGLE_TERMS_THIRD_PARTY.into()],
                     links: vec![
@@ -3432,7 +4002,7 @@ impl Flow {
                 s.state = "factory-image";
                 s.title = "Google's factory image".into();
                 s.body = vec![
-                    "The phone's Wi-Fi, Bluetooth, sound, camera and modem need files that only Google may hand out. They are in Google's \"factory image\" for the phone. Omarchy Mobile does not host them or pass them on.".into(),
+                    "The phone's Wi-Fi, Bluetooth, sound, camera and modem need files that only Google may hand out. They are in Google's \"factory image\" for the phone. Omamobile does not host them or pass them on.".into(),
                     format!("This phone's bootloader and baseband match Google's build {}, which release {} was tested with.", build.build, build.tested_with.as_deref().unwrap_or("")),
                 ];
                 if !same_pair.is_empty() {
@@ -3524,7 +4094,12 @@ impl Flow {
                 s.state = "dry-run";
                 s.action = "dry-run";
                 s.title = "The dry run".into();
-                s.body = if self.options.write {
+                s.body = if self.options.repair {
+                    vec![
+                        "The installer now asks the phone every question a repair starts with, checks every boot image of the release against its signed checksum, and works out exactly what it will write.".into(),
+                        "This step sends no write: it reads. Nothing is written before you have seen the list and typed the phone's codename.".into(),
+                    ]
+                } else if self.options.write {
                     vec![
                         "The installer now asks the phone every question an install starts with, checks every image of the release against its signed checksum, and works out exactly what it will write.".into(),
                         "This step sends no write: it reads. Nothing is written before you have seen the list and typed the phone's codename.".into(),
@@ -3544,27 +4119,15 @@ impl Flow {
                 } else {
                     "The dry run passed. Nothing was written".into()
                 };
-                let a = &plan.answers;
-                s.body = vec![
-                    format!(
-                        "The {name} ({}) is unlocked and runs from slot {}; bootloader {}{}.",
-                        plan.product,
-                        plan.current_slot,
-                        plan.bootloader,
-                        plan.baseband
-                            .as_ref()
-                            .map(|b| format!(", baseband {b}"))
-                            .unwrap_or_default()
-                    ),
-                    format!(
-                        "Google's factory image for build {} is the right file ({}).",
-                        plan.factory_zip.build, plan.factory_zip.name
-                    ),
-                ];
+                s.body = vec![phone_line(&name, plan)];
+                s.body.extend(factory_zip_line(plan));
                 if plan.slot_b_bootloader_in_use {
                     s.body.push(slot_b_bootloader_line(plan));
                 }
-                s.body.extend([
+                if let Some(slot) = plan.running_slot {
+                    s.body.push(running_slot_line(slot));
+                }
+                s.body.extend(plan.answers.as_ref().map(|a| {
                     format!(
                         "User {} ({}), phone name {}, time zone {}, Wi-Fi {}.",
                         a.username,
@@ -3572,7 +4135,9 @@ impl Flow {
                         a.hostname,
                         a.timezone,
                         if a.wifi { "set" } else { "not set" }
-                    ),
+                    )
+                }));
+                s.body.extend([
                     if self.has_install_link() {
                         "An install would give these answers to the phone over the install link, after the write; the system image is written as the release signed it.".into()
                     } else if !self.has_place_for_answers() {
@@ -3594,32 +4159,46 @@ impl Flow {
                     "This run was a dry run, and it ends here: a dry run has no step that writes to a phone.".into(),
                 ];
             }
+            Step::Confirm(plan) if plan.repair => {
+                s.state = "confirm";
+                s.action = "confirm";
+                s.title = "This is what the repair will write".into();
+                let slot = plan.running_slot.map(|s| s.name()).unwrap_or("a");
+                s.body = vec![
+                    phone_line(&name, plan),
+                    format!("The repair writes this release's boot images again to slot {slot}, the slot the phone runs from, and restarts the phone. It writes nothing else."),
+                    repair_kernel_words(&kernel_release),
+                ];
+                s.body.push(match self.keyed_image_line() {
+                    Some(line) => line,
+                    None => "No SSH key is added to the initramfs in this run: if the phone's rescue SSH let a computer in before, it does not after this repair, until the phone's next kernel update or install.".into(),
+                });
+                s.body.push("Every boot image of the release was checked against its signed checksum, and each fits its partition on this phone. The installer will write these partitions, in this order, and no other:".into());
+                s.plan = plan.writes.iter().map(PlannedWrite::line).collect();
+                s.plan.push("then: restart the phone (reboot)".into());
+                s.footer = vec![
+                    "userdata is not written: your account, your files and everything else stored on the phone are kept.".into(),
+                    format!("Slot {slot}'s boot partitions, listed above, are overwritten with this release's boot images."),
+                    format!("No slot is made active: the phone keeps starting from slot {slot}. The other slot, the bootloader, radio, persist, efs, modem, devinfo and vbmeta are not written."),
+                    REPAIR_WAY_BACK.into(),
+                    format!("To go ahead, type the phone's codename: {codename}"),
+                    "Anything else stops the repair here, with nothing written.".into(),
+                ];
+            }
             Step::Confirm(plan) => {
                 s.state = "confirm";
                 s.action = "confirm";
                 s.title = "This is what the installer will write".into();
-                let a = &plan.answers;
-                s.body = vec![
-                    format!(
-                        "The {name} ({}) is unlocked and runs from slot {}; bootloader {}{}.",
-                        plan.product,
-                        plan.current_slot,
-                        plan.bootloader,
-                        plan.baseband
-                            .as_ref()
-                            .map(|b| format!(", baseband {b}"))
-                            .unwrap_or_default()
-                    ),
-                    format!(
-                        "Google's factory image for build {} is the right file ({}).",
-                        plan.factory_zip.build, plan.factory_zip.name
-                    ),
-                ];
+                s.body = vec![phone_line(&name, plan)];
+                s.body.extend(factory_zip_line(plan));
                 if plan.slot_b_bootloader_in_use {
                     s.body.push(slot_b_bootloader_line(plan));
                 }
+                if let Some(slot) = plan.running_slot {
+                    s.body.push(running_slot_line(slot));
+                }
                 s.body.extend(other_slot_lines(plan));
-                s.body.extend([
+                s.body.extend(plan.answers.as_ref().map(|a| {
                     format!(
                         "Your answers: user {} ({}), phone name {}, time zone {}, Wi-Fi {}{}. The phone sets up your account from them at its first start.",
                         a.username,
@@ -3632,31 +4211,49 @@ impl Flow {
                         } else {
                             ""
                         }
-                    ),
-                    "Every image of the release was checked against its signed checksum, and each fits its partition on this phone. The installer will write these partitions, in this order, and no other:".into(),
-                ]);
-                if let Some(at) = self
-                    .options
-                    .owner_ssh_key
-                    .as_ref()
-                    .and(self.release.as_ref())
-                    .and_then(|r| crate::fastboot::ramdisk_write(r.manifest()))
-                {
-                    let name = self
-                        .release
-                        .as_ref()
-                        .map(|r| r.manifest().boot_writes[at].partition.name().to_string())
-                        .unwrap_or_default();
-                    s.body.push(format!("{name} is written with this computer's SSH public key added to the initramfs it carries, after the release's own files, as Omarchy Mobile's install-phone adds it, so that the phone's rescue SSH lets this computer in. Every other byte written is the release's."));
-                }
+                    )
+                }));
+                s.body.push("Every image of the release was checked against its signed checksum, and each fits its partition on this phone. The installer will write these partitions, in this order, and no other:".into());
+                s.body.extend(self.keyed_image_line());
                 s.plan = plan.writes.iter().map(PlannedWrite::line).collect();
-                s.plan
-                    .push("then: make slot B the active slot (set_active:b)".into());
+                if plan.running_slot.is_none() {
+                    s.plan
+                        .push("then: make slot B the active slot (set_active:b)".into());
+                }
                 s.plan.push("then: restart the phone (reboot)".into());
-                s.footer = vec![
+                if let Some(slot) = plan.running_slot {
+                    s.footer = vec![
+                        "userdata will be ERASED: everything Android stored on the phone is lost.".into(),
+                        format!("{ANDROID_REPLACED} Slot {slot}'s boot partitions, listed above, are the ones Android starts from now, and they are overwritten."),
+                        if plan.other_slot_started {
+                            format!("The other slot, slot {}, reads as a slot that has started: whatever is on it (an earlier Omamobile, or an Android) is left as it is, and the phone does not start from it.", slot.other())
+                        } else {
+                            format!("The other slot, slot {}, is left as it is.", slot.other())
+                        },
+                        format!("No slot is made active: the phone keeps starting from slot {slot}. The other slot, the bootloader, radio, persist, efs, modem, devinfo and vbmeta are not written."),
+                        GO_BACK_TO_ANDROID.into(),
+                        if self.has_install_link() {
+                            LINK_ANSWERS.into()
+                        } else {
+                            ANSWERS_AT_FIRST_START.into()
+                        },
+                    ];
+                    if self
+                        .root_answers
+                        .as_ref()
+                        .is_some_and(RootAnswers::has_ssh_key)
+                    {
+                        s.footer.push(SSH_KEY_WITH_THE_ANSWERS.into());
+                    }
+                    s.footer.extend([
+                        format!("To go ahead, type the phone's codename: {codename}"),
+                        "Anything else stops the install here, with nothing written.".into(),
+                    ]);
+                } else {
+                    s.footer = vec![
                     "userdata will be ERASED: everything Android stored on the phone is lost, and Android on slot A needs a factory reset if it is ever started again.".into(),
                     if plan.current_slot == "b" {
-                        "Slot B's boot partitions, listed above, are overwritten: this is a reinstall, and the Omarchy Mobile that is on slot B now is replaced. If slot B holds Android instead, that Android is overwritten.".into()
+                        "Slot B's boot partitions, listed above, are overwritten: this is a reinstall, and the Omamobile that is on slot B now is replaced. If slot B holds Android instead, that Android is overwritten.".into()
                     } else {
                         "Slot B's boot partitions, listed above, are overwritten.".into()
                     },
@@ -3671,34 +4268,45 @@ impl Flow {
                         ANSWERS_AT_FIRST_START.into()
                     },
                 ];
-                if self
-                    .root_answers
-                    .as_ref()
-                    .is_some_and(RootAnswers::has_ssh_key)
-                {
-                    s.footer.push(SSH_KEY_WITH_THE_ANSWERS.into());
+                    if self
+                        .root_answers
+                        .as_ref()
+                        .is_some_and(RootAnswers::has_ssh_key)
+                    {
+                        s.footer.push(SSH_KEY_WITH_THE_ANSWERS.into());
+                    }
+                    s.footer.extend([
+                        format!("To go ahead, type the phone's codename: {codename}"),
+                        "Anything else stops the install here, with nothing written.".into(),
+                    ]);
                 }
-                s.footer.extend([
-                    format!("To go ahead, type the phone's codename: {codename}"),
-                    "Anything else stops the install here, with nothing written.".into(),
-                ]);
             }
             Step::Write(plan) => {
                 s.state = "write";
                 s.action = "write";
                 s.title = "Writing to the phone".into();
                 s.body = vec![
-                    format!(
-                        "The installer now writes the {} partitions that were listed, then makes slot B the active slot and restarts the phone.",
-                        plan.writes.len()
-                    ),
+                    match plan.running_slot {
+                        Some(slot) if plan.repair => format!(
+                            "The installer now writes the {} boot images that were listed, to slot {slot}, the slot the phone runs from, then restarts the phone. It writes no userdata and makes no slot active.",
+                            plan.writes.len()
+                        ),
+                        Some(slot) => format!(
+                            "The installer now writes the {} partitions that were listed, to slot {slot}, the slot the phone runs from, then restarts the phone. It makes no slot active.",
+                            plan.writes.len()
+                        ),
+                        None => format!(
+                            "The installer now writes the {} partitions that were listed, then makes slot B the active slot and restarts the phone.",
+                            plan.writes.len()
+                        ),
+                    },
                     "Keep the phone connected and in Fastboot Mode until it restarts by itself. Don't unplug it and don't press its keys.".into(),
                 ];
                 s.footer = vec!["Before the first write the installer asks the phone once more what it is, and checks each image against its partition again.".into()];
             }
             Step::Installed(plan) => {
                 s.state = "installed";
-                s.title = "Omarchy Mobile is written, and the phone is restarting".into();
+                s.title = "Omamobile is written, and the phone is restarting".into();
                 s.body = vec![
                     format!(
                         "Every image was written, and the phone confirmed each one: {}.",
@@ -3708,23 +4316,56 @@ impl Flow {
                             .collect::<Vec<_>>()
                             .join(", ")
                     ),
-                    "Slot B is the active slot, and the phone was told to restart. It now starts Omarchy Mobile from slot B. At its first start the system grows to fill the phone's storage and sets up your account from your answers, which can take a few minutes. Then it starts into your account, locked: unlock it with your PIN or password.".into(),
+                    "Slot B is the active slot, and the phone was told to restart. It now starts Omamobile from slot B. At its first start the system grows to fill the phone's storage and sets up your account from your answers, which can take a few minutes. Then it starts into your account, locked: unlock it with your PIN or password.".into(),
                     if self.options.after_write_steps {
                         "The radio backup and Google's files for Wi-Fi, Bluetooth, sound, camera and modem are not on the phone yet. They come next, with the release's own tools: the USB connection to the phone, its first start, the radio backup, the firmware from Google's factory image, a restart and a check. Wi-Fi connects to the network you gave once the firmware is on the phone.".into()
                     } else {
                         "The radio backup and Google's files for Wi-Fi, Bluetooth, sound, camera and modem are not on the phone: this version of the installer does nothing after the restart. So Wi-Fi does not connect yet; the network you gave is kept for when it does.".into()
                     },
                 ];
+                let restart = match plan.running_slot {
+                    Some(slot) => format!("The phone was told to restart. It now starts Omamobile from slot {slot}, the slot it ran Android from; no slot was made active."),
+                    None => "Slot B is the active slot, and the phone was told to restart. It now starts Omamobile from slot B.".into(),
+                };
+                if plan.running_slot.is_some() {
+                    s.body[1] = format!("{restart} At its first start the system grows to fill the phone's storage and sets up your account from your answers, which can take a few minutes. Then it starts into your account, locked: unlock it with your PIN or password.");
+                }
                 if self.has_install_link() {
                     s.action = "link";
                     s.body.truncate(1);
-                    s.body.push("Slot B is the active slot, and the phone was told to restart. It now starts Omarchy Mobile from slot B. At its first start the system grows to fill the phone's storage, which can take a few minutes.".into());
+                    s.body.push(format!("{restart} At its first start the system grows to fill the phone's storage, which can take a few minutes."));
                     s.body.push("This release finishes its setup over the same cable: at its first start the phone offers the install link, and the installer gives it your answers, saves its radio backup on this computer and sends it the factory image you have from Google, from which the phone installs its own firmware. Keep the phone connected.".into());
                 }
-                s.footer = vec![
-                    "Android is still on slot A, unused. Its data was erased with userdata, so it needs a factory reset if it is ever started again.".into(),
-                    "The install guide's \"Going back to Android\" has the steps to put the phone back as it was sold.".into(),
+                s.footer = if plan.running_slot.is_some() {
+                    vec![
+                        "Android is no longer on this phone: Omamobile replaced it.".into(),
+                        GO_BACK_TO_ANDROID.into(),
+                    ]
+                } else {
+                    vec![
+                        "Android is still on slot A, unused. Its data was erased with userdata, so it needs a factory reset if it is ever started again.".into(),
+                        "The install guide's \"Going back to Android\" has the steps to put the phone back as it was sold.".into(),
+                    ]
+                };
+            }
+            Step::Repaired(plan) => {
+                s.state = "repaired";
+                s.title = "The boot images are written, and the phone is restarting".into();
+                let slot = plan.running_slot.map(|s| s.name()).unwrap_or("a");
+                s.body = vec![
+                    format!(
+                        "Every boot image was written, and the phone confirmed each one: {}.",
+                        plan.writes
+                            .iter()
+                            .map(|w| w.partition.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    format!("The phone was told to restart. It should start Omamobile from slot {slot}, the slot it ran from, with this release's kernel, {kernel_release}; no slot was made active."),
+                    format!("userdata was not written, so your account and everything stored on the phone are still there. If {kernel_release} is the kernel the phone last started, its system holds that kernel's drivers and the phone should start into your account as before."),
+                    format!("If the screen stays dark or on the boot logo, or Wi-Fi, the modem or charging don't work, the phone's system holds no drivers for {kernel_release}: reach the phone over the USB cable with SSH and, first and before any update, run \"omamobile-boot-update rollback\", which puts back the kernel it ran before, or install again, which erases the phone."),
                 ];
+                s.footer = vec![REPAIR_WAY_BACK.into(), GO_BACK_TO_ANDROID.into()];
             }
             Step::Stopped(stop) => {
                 s.state = "stopped";
@@ -3808,6 +4449,39 @@ fn other_slot_lines(plan: &DryRunPlan) -> Vec<String> {
     lines
 }
 
+/// The first line of the dry run's last screen and of the confirmation:
+/// the phone as the dry run found it.
+fn phone_line(name: &str, plan: &DryRunPlan) -> String {
+    format!(
+        "The {name} ({}) is unlocked and runs from slot {}; bootloader {}{}.",
+        plan.product,
+        plan.current_slot,
+        plan.bootloader,
+        plan.baseband
+            .as_ref()
+            .map(|b| format!(", baseband {b}"))
+            .unwrap_or_default()
+    )
+}
+
+/// The line about the factory image that was checked: none in a Repair,
+/// which takes none.
+fn factory_zip_line(plan: &DryRunPlan) -> Option<String> {
+    plan.factory_zip.as_ref().map(|z| {
+        format!(
+            "Google's factory image for build {} is the right file ({}).",
+            z.build, z.name
+        )
+    })
+}
+
+/// The line of the dry run's last screen and of the confirmation that says
+/// which slot a release on the running slot writes, and why no bootloader
+/// copy is compared.
+fn running_slot_line(slot: Slot) -> String {
+    format!("This release is written to slot {slot}, the slot the phone runs from, and no slot is made active: the bootloader that answered is the one that starts it, so its second copy is not needed.")
+}
+
 /// The line of the dry run's last screen and of the confirmation that says
 /// which bootloader copy a reinstall's check rests on.
 fn slot_b_bootloader_line(plan: &DryRunPlan) -> String {
@@ -3834,7 +4508,7 @@ fn probe_stop_words(why: &ProbeTrouble, keys: &str) -> (&'static str, Vec<String
         ProbeTrouble::SlotBStarted => (
             "Slot B reads as a slot that has started",
             vec![
-                "This phone's slot B reads as a slot that has started and can start again: an earlier install of Omarchy Mobile sent back to slot A looks like that, and so does Android after a system update. The installer can't tell the two apart, so it measures neither, and nothing was sent to the phone for it.".into(),
+                "This phone's slot B reads as a slot that has started and can start again: an earlier install of Omamobile sent back to slot A looks like that, and so does Android after a system update. The installer can't tell the two apart, so it measures neither, and nothing was sent to the phone for it.".into(),
                 ask,
             ],
             Retry::StopsAgain,
@@ -3932,6 +4606,15 @@ fn probe_stop_words(why: &ProbeTrouble, keys: &str) -> (&'static str, Vec<String
     }
 }
 
+/// The slot a plan at the confirmation or the write names, for a release
+/// on the running slot.
+fn plan_running(step: &Step) -> Option<Slot> {
+    match step {
+        Step::Confirm(plan) | Step::Write(plan) => plan.running_slot,
+        _ => None,
+    }
+}
+
 enum Judged {
     Stopped,
     /// The owner is asked whether to measure the other bootloader slot.
@@ -3941,6 +4624,8 @@ enum Judged {
     /// The phone runs from slot B: the owner is asked what slot B holds.
     AskSlotB,
     Locked,
+    /// A Repair: the phone passed every stop of one, and is unlocked.
+    Repair,
     Ready {
         build: Box<Build>,
         same_pair: Vec<String>,

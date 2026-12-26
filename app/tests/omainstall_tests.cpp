@@ -56,6 +56,7 @@ const QString Zip = Release + "/factory/" + ZipName;
 const QString ReleaseLink = QDir(Tests + "/../../fixtures/selftest-link").absolutePath();
 // The test release whose descriptor allows the other-slot measurement.
 const QString ReleaseProbe = QDir(Tests + "/../../fixtures/selftest-probe").absolutePath();
+const QString ReleaseRunning = QDir(Tests + "/../../fixtures/selftest-running").absolutePath();
 const QString ZipLink = ReleaseLink + "/factory/" + ZipName;
 
 // `omamobile-install json`, the real one, as the app starts it: through a
@@ -510,7 +511,7 @@ private slots:
         QCOMPARE(sent.count(), 2);
         QVERIFY(oneLine(sent.at(0).at(0).toByteArray()));
         QCOMPARE(json(sent.at(0).at(0).toByteArray()),
-                 (QJsonObject{{"type", "hello"}, {"protocol", 6}, {"app", "omainstall"}, {"version", QCoreApplication::applicationVersion()}}));
+                 (QJsonObject{{"type", "hello"}, {"protocol", 7}, {"app", "omainstall"}, {"version", QCoreApplication::applicationVersion()}}));
         QCOMPARE(json(sent.at(1).at(0).toByteArray()), (QJsonObject{{"type", "start"}, {"reinstall", false}}));
 
         Backend again;
@@ -623,7 +624,7 @@ private slots:
             // The question takes the core's answers and nothing else, and
             // has no main action: each answer is its own button.
             if (backend.action() == "slot-b") {
-                for (const char *other : {"", "yes", "Omarchy Mobile", "omarchy"})
+                for (const char *other : {"", "yes", "Omamobile", "omarchy"})
                     QVERIFY2(!backend.answerSlotB(other), other);
                 QVERIFY(!backend.primaryAction());
             }
@@ -883,7 +884,7 @@ private slots:
         QTest::newRow("a screen that lacks a field") << QByteArray("odd-screen") << "malformed" << "sent something this app cannot read" << "the screen has no \"footer\"";
         QTest::newRow("an unknown message") << QByteArray("unknown") << "malformed" << "sent something this app cannot read" << "a kind this app does not know";
         QTest::newRow("an unexpected exit") << QByteArray("exit") << "crashed" << "stopped unexpectedly (exit status 3)" << "stand-in: leaving, as the test asked";
-        QTest::newRow("a protocol mismatch") << QByteArray("mismatch") << "mismatch" << "speaks protocol 99 and this app speaks protocol 6" << "";
+        QTest::newRow("a protocol mismatch") << QByteArray("mismatch") << "mismatch" << "speaks protocol 99 and this app speaks protocol 7" << "";
         QTest::newRow("another kind of run") << QByteArray("other-mode") << "mode" << "started a run that can write" << "";
         QTest::newRow("a fatal message") << QByteArray("fatal") << "fatal" << "reported that it failed" << "the release could not be read";
         QTest::newRow("no hello") << QByteArray("silent") << "silent" << "did not say hello" << "";
@@ -927,11 +928,11 @@ private slots:
         QFile script(tool);
         QVERIFY(script.open(QIODevice::WriteOnly));
         script.write("#!/bin/sh\n"
-                     "echo '{\"type\":\"hello\",\"protocol\":6,\"tool\":\"t\",\"version\":\"0\",\"writes\":false}'\n"
+                     "echo '{\"type\":\"hello\",\"protocol\":7,\"tool\":\"t\",\"version\":\"0\",\"writes\":false}'\n"
                      "read hello; read start\n"
                      "printf '{\"type\":\"screen\",\"screen\":%s}\\n' \"$(tr -d '\\n' < '" + Tests.toUtf8() + "/fixtures/screens/phone.json')\"\n"
                      "read action\n"
-                     "kill -SEGV $$\n");
+                     "kill -KILL $$\n");
         script.close();
         QVERIFY(QFile::setPermissions(tool, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         qputenv("OMAINSTALL_TOOL", tool.toUtf8());
@@ -1500,7 +1501,7 @@ private slots:
         QFile script(tool);
         QVERIFY(script.open(QIODevice::WriteOnly));
         script.write("#!/bin/sh\n"
-                     "echo '{\"type\":\"hello\",\"protocol\":6,\"tool\":\"t\",\"version\":\"0\",\"writes\":false}'\n"
+                     "echo '{\"type\":\"hello\",\"protocol\":7,\"tool\":\"t\",\"version\":\"0\",\"writes\":false}'\n"
                      "read hello; read start\n"
                      "cat <<'END'\n"
                      + QJsonDocument(QJsonObject{{"type", "screen"}, {"screen", screen}}).toJson(QJsonDocument::Compact) + "\nEND\n"
@@ -2280,7 +2281,7 @@ private slots:
         w.settle();
         QVERIFY(w.click("primaryButton"));
         QVERIFY(at(backend, "installed"));
-        QCOMPARE(backend.screen().value("title").toString(), QString("Omarchy Mobile is written, and the phone is restarting"));
+        QCOMPARE(backend.screen().value("title").toString(), QString("Omamobile is written, and the phone is restarting"));
         QVERIFY(whats.contains("verify") && whats.contains("write"));
         QVERIFY(whats.indexOf("verify") < whats.indexOf("write"));
         w.settle();
@@ -2581,7 +2582,7 @@ private slots:
             backend.start();
             QVERIFY(goTo(backend, "slot-b", "/somewhere/saved.zip"));
             w.settle();
-            QCOMPARE(w.texts("choiceButton"), (QStringList{"Omarchy Mobile is on slot B: install it again",
+            QCOMPARE(w.texts("choiceButton"), (QStringList{"Omamobile is on slot B: install it again",
                                                             "Android is on slot B, after a system update", "I am not sure"}));
             QVERIFY(!w.shown("primaryButton"));
             QVERIFY(!w.shown("secondaryButton"));
@@ -2614,7 +2615,7 @@ private slots:
 
     void theRealToolAReinstallFromSlotBOnAPhoneThatTellsOneBootloaderCopy() {
         // The Pixel 7 Pro on a reinstall, in a window that installs: the
-        // core asks what slot B holds, the person clicks Omarchy Mobile, and
+        // core asks what slot B holds, the person clicks Omamobile, and
         // the bootloader-slot check passes with slot B's version, which the
         // phone already runs (docs/DESIGN.md §6, decided on 2026-11-13).
         RealTool tool("slot-b-one-slot");
@@ -2692,6 +2693,137 @@ private slots:
         QCOMPARE(written.mid(0, 4), (QStringList{"set_active:b", "reboot-bootloader", "set_active:a", "reboot-bootloader"}));
         QCOMPARE(written.last(), QString("reboot"));
         QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join("\n")));
+    }
+
+    void theRealToolAFirstInstallOnTheRunningSlot() {
+        // A release that installs on the slot the phone runs from (manifest
+        // format 2), and the Pixel 7 Pro from stock Android on slot A: no
+        // question about slot B, no measurement, and no set_active; the
+        // confirmation says that Android is replaced and the way back
+        RealTool tool("running-a");
+        REAL_TOOL(tool);
+        Backend backend;
+        backend.setReleaseDirectory(ReleaseRunning);
+        backend.setWrite(true);
+        Window w(&backend);
+        QVERIFY(w.window);
+        backend.start();
+        QVERIFY(goTo(backend, "confirm", ReleaseRunning + "/factory/" + ZipName));
+        w.settle();
+        const QStringList plan = backend.screen().value("plan").toStringList();
+        QVERIFY2(plan.value(0).startsWith("boot_a: "), qPrintable(plan.join("\n")));
+        QVERIFY(!plan.join("\n").contains("set_active"));
+        const QString footer = backend.screen().value("footer").toStringList().join("\n");
+        QVERIFY2(footer.contains("Android on this phone is replaced"), qPrintable(footer));
+        QVERIFY2(footer.contains("The way back to Android is Google's factory image"), qPrintable(footer));
+        QVERIFY(backend.confirmInstall("cheetah"));
+        QVERIFY(at(backend, "installed"));
+        backend.shutdown();
+        int partitions = 0;
+        const QStringList written = tool.notReads(&partitions);
+        QCOMPARE(partitions, 6);
+        for (const QString &c : written) {
+            QVERIFY2(!c.startsWith("set_active") && !c.startsWith("reboot-bootloader"), qPrintable(c));
+            QVERIFY2(!c.endsWith("_b"), qPrintable(c));
+        }
+        QVERIFY(written.contains("flash:boot_a"));
+        QCOMPARE(written.value(1), QString("flash:boot_a"));
+        QCOMPARE(written.last(), QString("reboot"));
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join("\n")));
+    }
+
+    // Repair (docs/DESIGN.md §11): the button on the first screen of a run
+    // that writes starts the tool again as a Repair, which writes the
+    // running slot's five boot images and nothing else: no userdata, no
+    // set_active, no factory image, no answers.
+    void theRealToolRepairsThePhoneFromTheRepairButton() {
+        RealTool tool("running-a");
+        REAL_TOOL(tool);
+        Backend backend;
+        backend.setReleaseDirectory(ReleaseRunning);
+        backend.setWrite(true);
+        Window w(&backend);
+        QVERIFY(w.window);
+        backend.start();
+        QVERIFY(at(backend, "warning"));
+        w.settle();
+        QVERIFY(backend.canRepair());
+        QVERIFY(w.shown("repairButton"));
+        QCOMPARE(w.text("repairButton"), QString("Repair a phone instead"));
+        QVERIFY(w.click("repairButton"));
+        QVERIFY(at(backend, "warning"));
+        w.settle();
+        QVERIFY(backend.repairing() && backend.writes());
+        QCOMPARE(backend.screen().value("title").toString(), QString("Repair: read this once"));
+        QCOMPARE(w.text("mode"), QString("Repair"));
+        // Offered once: the Repair's own warning has no button for it
+        QVERIFY(!backend.canRepair() && !w.shown("repairButton"));
+        QVERIFY(backend.acknowledge());
+        QVERIFY(at(backend, "phone"));
+        QVERIFY(backend.readPhone());
+        // From the look to the dry run: no factory image, no answers
+        QVERIFY(at(backend, "dry-run"));
+        QVERIFY(backend.dryRun());
+        QVERIFY(at(backend, "confirm"));
+        w.settle();
+        const QStringList plan = backend.screen().value("plan").toStringList();
+        QCOMPARE(plan.size(), 6);
+        QVERIFY2(plan.value(0).startsWith("boot_a: "), qPrintable(plan.join("\n")));
+        QVERIFY(!plan.join("\n").contains("userdata") && !plan.join("\n").contains("set_active"));
+        QCOMPARE(w.text("primaryButton"), QString("Write the boot images"));
+        QVERIFY(backend.confirmInstall("cheetah"));
+        QVERIFY(at(backend, "repaired"));
+        w.settle();
+        QCOMPARE(w.text("primaryButton"), QString("Close"));
+        backend.shutdown();
+        int partitions = 0;
+        const QStringList written = tool.notReads(&partitions);
+        QCOMPARE(partitions, 5);
+        QStringList flashed;
+        for (const QString &c : written) {
+            QVERIFY2(!c.startsWith("set_active") && !c.startsWith("reboot-bootloader"), qPrintable(c));
+            QVERIFY2(!c.contains("userdata") && !c.endsWith("_b"), qPrintable(c));
+            if (c.startsWith("flash:"))
+                flashed << c;
+        }
+        QCOMPARE(flashed, (QStringList{"flash:boot_a", "flash:init_boot_a", "flash:vendor_boot_a",
+                                        "flash:vendor_kernel_boot_a", "flash:dtbo_a"}));
+        QCOMPARE(written.last(), QString("reboot"));
+        QVERIFY2(w.warnings.isEmpty(), qPrintable(w.warnings.join("\n")));
+    }
+
+    // A window started for a dry run has no Repair to offer: a Repair writes.
+    void aDryRunWindowOffersNoRepair() {
+        RealTool tool("running-a");
+        REAL_TOOL(tool);
+        Backend backend;
+        backend.setReleaseDirectory(ReleaseRunning);
+        Window w(&backend);
+        QVERIFY(w.window);
+        backend.start();
+        QVERIFY(at(backend, "warning"));
+        w.settle();
+        QVERIFY(!backend.canRepair() && !w.shown("repairButton"));
+        QVERIFY(!backend.startRepair());
+        QVERIFY(!backend.repairing());
+        backend.shutdown();
+        QCOMPARE(tool.nothingButReads(), QString());
+    }
+
+    void theRealToolStopsAPhoneOnSlotBForARunningSlotReleaseWithoutTheQuestion() {
+        RealTool tool("running-b");
+        REAL_TOOL(tool);
+        Backend backend;
+        backend.setReleaseDirectory(ReleaseRunning);
+        backend.setWrite(true);
+        Window w(&backend);
+        QVERIFY(w.window);
+        backend.start();
+        QVERIFY(goTo(backend, "stopped", ReleaseRunning + "/factory/" + ZipName));
+        QCOMPARE(backend.screen().value("stop").toString(), QString("current-slot-not-accepted"));
+        QVERIFY(w.texts("choiceButton").isEmpty());
+        backend.shutdown();
+        QVERIFY(tool.notReads().isEmpty());
     }
 
     // ---- The screens of a pretend install, as pictures ------------------------

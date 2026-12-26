@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! `omamobile-install json` (docs/APP.md §3, protocol 6), the built tool
+//! `omamobile-install json` (docs/APP.md §3, protocol 7), the built tool
 //! driven over its standard input and output as the desktop app, an agent or
 //! a script drives it. The phones are the pretend ones (feature
 //! `fake-phone`) and Google's server is a socket on 127.0.0.1 in this file:
@@ -147,6 +147,9 @@ struct Tool {
     owed: usize,
     /// The tool was started with `--write`.
     writes: bool,
+    /// The release is the one on the running slot (format 2), whose phone
+    /// here runs from slot a: slot a's names, and no set_active at all.
+    running: bool,
     stderr: Arc<Mutex<String>>,
 }
 
@@ -206,6 +209,7 @@ impl Tool {
             stray: Vec::new(),
             owed: 0,
             writes: args.contains(&"--write"),
+            running: args.iter().any(|a| a.ends_with("selftest-running")),
             stderr,
         }
     }
@@ -220,7 +224,7 @@ impl Tool {
         let hello = tool.hear();
         assert_eq!(
             hello,
-            json!({"type": "hello", "protocol": 6, "tool": "omamobile-install",
+            json!({"type": "hello", "protocol": 7, "tool": "omamobile-install",
                    "version": env!("CARGO_PKG_VERSION"), "writes": tool.writes})
         );
         tool
@@ -229,7 +233,7 @@ impl Tool {
     /// As [`Tool::pretend`], through the handshake to the first screen.
     fn started(states: &str, extra: &[&str]) -> (Tool, Reply) {
         let mut tool = Tool::pretend(states, extra);
-        tool.say(json!({"type": "hello", "protocol": 6, "app": "the tests", "version": "0"}));
+        tool.say(json!({"type": "hello", "protocol": 7, "app": "the tests", "version": "0"}));
         let first = tool.act(json!({"type": "start", "reinstall": false}));
         (tool, first)
     }
@@ -385,8 +389,26 @@ impl Tool {
             }
         }
         let writes = self.writes;
+        if self.running {
+            for command in ended.commands() {
+                let allowed = command.starts_with("getvar:")
+                    || command == "flashing get_unlock_ability"
+                    || command.starts_with("download:")
+                    || command == "reboot"
+                    || [
+                        "flash:boot_a",
+                        "flash:init_boot_a",
+                        "flash:vendor_boot_a",
+                        "flash:vendor_kernel_boot_a",
+                        "flash:dtbo_a",
+                        "flash:userdata",
+                    ]
+                    .contains(&command);
+                assert!(allowed, "the pretend phone received {command}");
+            }
+        }
         // Whatever the run was: only what the write path may send
-        for command in ended.commands() {
+        for command in ended.commands().into_iter().filter(|_| !self.running) {
             let allowed = command.starts_with("getvar:")
                 || command == "flashing get_unlock_ability"
                 || command.starts_with("download:")
@@ -511,7 +533,7 @@ fn the_tool_says_hello_first_and_asks_nothing_of_a_phone_before_start() {
     // Nothing follows the hello by itself: no screen before start
     assert!(tool.hear_within(Duration::from_millis(300)).is_none());
     // The app's hello is not answered
-    tool.say(json!({"type": "hello", "protocol": 6, "app": "the tests", "version": "0"}));
+    tool.say(json!({"type": "hello", "protocol": 7, "app": "the tests", "version": "0"}));
     assert!(tool.hear_within(Duration::from_millis(300)).is_none());
     let ended = tool.quit();
     assert_eq!(ended.kinds(), ["hello", "bye"]);
@@ -524,7 +546,7 @@ fn the_tool_says_hello_first_and_asks_nothing_of_a_phone_before_start() {
     // What `omainstall check` does: read the hello, send quit. It needs no
     // release, and none is read
     let mut tool = Tool::with_args(&["--fake-phone", "ready"]);
-    assert_eq!(tool.hear()["protocol"], 6);
+    assert_eq!(tool.hear()["protocol"], 7);
     assert_eq!(tool.quit().kinds(), ["hello", "bye"]);
 
     // The first screen comes with start, and is the warning
@@ -551,9 +573,10 @@ fn another_protocol_number_is_fatal() {
         json!({"type": "hello", "protocol": 3, "app": "the tests", "version": "0"}),
         json!({"type": "hello", "protocol": 4, "app": "the tests", "version": "0"}),
         json!({"type": "hello", "protocol": 5, "app": "the tests", "version": "0"}),
-        json!({"type": "hello", "protocol": 7, "app": "the tests", "version": "0"}),
+        json!({"type": "hello", "protocol": 6, "app": "the tests", "version": "0"}),
+        json!({"type": "hello", "protocol": 8, "app": "the tests", "version": "0"}),
         json!({"type": "hello", "protocol": 0}),
-        json!({"type": "hello", "protocol": "6"}),
+        json!({"type": "hello", "protocol": "7"}),
         json!({"type": "hello"}),
     ] {
         let mut tool = Tool::pretend("ready", &[]);
@@ -562,7 +585,7 @@ fn another_protocol_number_is_fatal() {
         assert_eq!(ended.code, 1, "{hello}");
         assert_eq!(ended.kinds(), ["hello", "fatal"], "{hello}");
         let said = ended.said[1]["message"].as_str().unwrap();
-        assert!(said.contains("this tool speaks protocol 6"), "{said}");
+        assert!(said.contains("this tool speaks protocol 7"), "{said}");
         assert!(ended.stderr.contains("received 0 commands"));
     }
 }
@@ -631,7 +654,7 @@ fn what_the_tool_cannot_start_with_is_fatal() {
     ] {
         let mut tool = Tool::with_args(&args);
         tool.hear();
-        tool.say(json!({"type": "hello", "protocol": 6}));
+        tool.say(json!({"type": "hello", "protocol": 7}));
         tool.say(json!({"type": "start", "reinstall": false}));
         let ended = tool.finish();
         assert_eq!((ended.code, ended.kinds()), (1, vec!["hello", "fatal"]));
@@ -816,7 +839,7 @@ fn a_script_can_write_every_line_at_once() {
     // lines waits its turn
     let zip = zip_file();
     let script: String = [
-        json!({"type": "hello", "protocol": 6, "app": "a script", "version": "0"}),
+        json!({"type": "hello", "protocol": 7, "app": "a script", "version": "0"}),
         json!({"type": "start", "reinstall": false}),
         json!({"type": "acknowledge"}),
         json!({"type": "read-phone"}),
@@ -990,7 +1013,7 @@ fn no_phone_and_more_than_one_phone() {
 /// Run to the first look at a phone in `state` and return the stop.
 fn stop_at_the_first_look(state: &str, reinstall: bool) -> (Tool, Reply) {
     let mut tool = Tool::pretend(state, &[]);
-    tool.say(json!({"type": "hello", "protocol": 6}));
+    tool.say(json!({"type": "hello", "protocol": 7}));
     tool.act(json!({"type": "start", "reinstall": reinstall}));
     tool.act(json!({"type": "acknowledge"}));
     let reply = tool.act(json!({"type": "read-phone"}));
@@ -1109,7 +1132,7 @@ fn each_kind_of_stop_is_the_cores_screen_and_says_whether_starting_again_helps()
         let mut tool =
             Tool::with_args(&["--release", dir.to_str().unwrap(), "--fake-phone", "ready"]);
         tool.hear();
-        tool.say(json!({"type": "hello", "protocol": 6}));
+        tool.say(json!({"type": "hello", "protocol": 7}));
         let first = tool.act(json!({"type": "start", "reinstall": false}));
         assert_eq!((first.state(), first.action()), ("stopped", "none"));
         assert_eq!(
@@ -1193,7 +1216,7 @@ fn malformed_lines_get_an_error_and_never_move_the_flow() {
     // An empty line is skipped
     tool.write(b"\n   \n");
     assert!(tool.hear_within(Duration::from_millis(200)).is_none());
-    tool.say(json!({"type": "hello", "protocol": 6}));
+    tool.say(json!({"type": "hello", "protocol": 7}));
     // start says whether this is a reinstall, as true or false
     for start in [
         json!({"type": "start"}),
@@ -1224,7 +1247,7 @@ fn malformed_lines_get_an_error_and_never_move_the_flow() {
         b"\xff\xfe\x00\n".to_vec(),
         long.into_bytes(),
         // said once, before the install
-        b"{\"type\": \"hello\", \"protocol\": 6}\n".to_vec(),
+        b"{\"type\": \"hello\", \"protocol\": 7}\n".to_vec(),
         b"{\"type\": \"start\", \"reinstall\": true}\n".to_vec(),
     ] {
         let reply = tool.act_raw(&line);
@@ -1256,7 +1279,7 @@ fn malformed_lines_get_an_error_and_never_move_the_flow() {
     // A last line without its line feed still counts
     let mut tool = Tool::pretend("ready", &[]);
     tool.write(
-        b"{\"type\": \"hello\", \"protocol\": 6}\n{\"type\": \"start\", \"reinstall\": false}",
+        b"{\"type\": \"hello\", \"protocol\": 7}\n{\"type\": \"start\", \"reinstall\": false}",
     );
     tool.owed = 1;
     assert_eq!(tool.finish().kinds(), ["hello", "screen", "bye"]);
@@ -1673,7 +1696,7 @@ fn a_whole_install_as_a_transcript() {
     );
     assert_eq!(
         installed.screen["title"],
-        "Omarchy Mobile is written, and the phone is restarting"
+        "Omamobile is written, and the phone is restarting"
     );
     assert_eq!(installed.screen["retry"], Value::Null);
 
@@ -1803,7 +1826,7 @@ fn a_quit_written_behind_a_write_waits_for_the_write() {
     // cut off, its screen comes, and then the tool leaves
     let mut tool = Tool::pretend("ready", &["--write"]);
     let lines = [
-        json!({"type": "hello", "protocol": 6, "app": "a script", "version": "0"}),
+        json!({"type": "hello", "protocol": 7, "app": "a script", "version": "0"}),
         json!({"type": "start", "reinstall": false}),
         json!({"type": "acknowledge"}),
         json!({"type": "read-phone"}),
@@ -1890,7 +1913,7 @@ fn a_write_is_finished_when_nobody_reads_the_tool_any_more() {
             return message["screen"]["state"].as_str().unwrap().to_string();
         }
     };
-    send(json!({"type": "hello", "protocol": 6}));
+    send(json!({"type": "hello", "protocol": 7}));
     for (message, then) in [
         (json!({"type": "start", "reinstall": false}), "warning"),
         (json!({"type": "acknowledge"}), "phone"),
@@ -1952,7 +1975,7 @@ fn a_phone_on_slot_b_is_asked_about_and_a_reinstall_reaches_the_write() {
     assert!(asked.screen["choices"][0]["label"]
         .as_str()
         .unwrap()
-        .contains("Omarchy Mobile"));
+        .contains("Omamobile"));
     // Every other screen has no choices
     let (other, warning) = Tool::started("ready", &[]);
     assert_eq!(warning.screen["choices"], json!([]));
@@ -1977,7 +2000,7 @@ fn a_phone_on_slot_b_is_asked_about_and_a_reinstall_reaches_the_write() {
     // Another step's message is out of turn here
     let early = tool.act(json!({"type": "decline-terms"}));
     assert!(early.error().contains("the screen asks for \"slot-b\""));
-    // Omarchy Mobile: the flow goes on to Google's terms
+    // Omamobile: the flow goes on to Google's terms
     let on = tool.act(json!({"type": "slot-b", "answer": "omarchy-mobile"}));
     assert_eq!(on.state(), "google-terms");
     let image = tool.act(json!({"type": "decline-terms"}));
@@ -2053,8 +2076,8 @@ fn probe_run(state: &str, work: &Path) -> Tool {
         "--work-dir",
         work.to_str().unwrap(),
     ]);
-    assert_eq!(tool.hear()["protocol"], 6);
-    tool.say(json!({"type": "hello", "protocol": 6, "app": "the tests", "version": "0"}));
+    assert_eq!(tool.hear()["protocol"], 7);
+    tool.say(json!({"type": "hello", "protocol": 7, "app": "the tests", "version": "0"}));
     assert_eq!(
         tool.act(json!({"type": "start", "reinstall": false}))
             .state(),
@@ -2176,7 +2199,7 @@ fn a_run_that_does_not_write_is_never_offered_the_measurement() {
         "first-install",
     ]);
     tool.hear();
-    tool.say(json!({"type": "hello", "protocol": 6, "app": "the tests", "version": "0"}));
+    tool.say(json!({"type": "hello", "protocol": 7, "app": "the tests", "version": "0"}));
     tool.act(json!({"type": "start", "reinstall": false}));
     tool.act(json!({"type": "acknowledge"}));
     let stop = tool.act(json!({"type": "read-phone"}));
@@ -2188,4 +2211,216 @@ fn a_run_that_does_not_write_is_never_offered_the_measurement() {
             || refused.error().contains("has ended")
     );
     tool.quit();
+}
+
+// ---- A release on the running slot (manifest format 2) ---------------------------
+
+fn running_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/selftest-running")
+}
+
+/// A run on the format-2 test release, through the handshake to `start`.
+fn running_run(state: &str, write: bool) -> (Tool, Reply) {
+    let dir = running_fixture();
+    let mut args = vec!["--release", dir.to_str().unwrap(), "--fake-phone", state];
+    if write {
+        args.push("--write");
+    }
+    let mut tool = Tool::with_args(&args);
+    assert_eq!(tool.hear()["protocol"], 7);
+    tool.say(json!({"type": "hello", "protocol": 7, "app": "the tests", "version": "0"}));
+    let first = tool.act(json!({"type": "start", "reinstall": false}));
+    (tool, first)
+}
+
+#[test]
+fn a_release_on_the_running_slot_installs_slot_a_with_no_slot_question_and_no_set_active() {
+    let (mut tool, first) = running_run("running-a", true);
+    assert_eq!(first.state(), "warning");
+    let warning = first.screen["steps"].to_string();
+    assert!(
+        warning.contains("Android on this phone is replaced"),
+        "{warning}"
+    );
+    assert!(warning.contains("Google's factory image"), "{warning}");
+    tool.go_to_take_file();
+    assert_eq!(
+        tool.act(json!({"type": "take-file", "path": zip_file()}))
+            .state(),
+        "answers"
+    );
+    assert_eq!(tool.act(answers("alex")).state(), "dry-run");
+    let confirm = tool.act(json!({"type": "dry-run"}));
+    assert_eq!(confirm.state(), "confirm", "{:?}", confirm.screen);
+    let plan: Vec<&str> = confirm.screen["plan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap())
+        .collect();
+    assert!(plan[0].starts_with("boot_a: "), "{plan:?}");
+    assert!(!plan.iter().any(|l| l.contains("set_active")), "{plan:?}");
+    let footer = confirm.screen["footer"].to_string();
+    assert!(footer.contains("No slot is made active"), "{footer}");
+    assert_eq!(
+        tool.act(json!({"type": "confirm", "typed": "cheetah"}))
+            .state(),
+        "write"
+    );
+    let installed = tool.act(json!({"type": "write"}));
+    assert_eq!(installed.state(), "installed", "{:?}", installed.screen);
+    let ended = tool.quit();
+    let received = writes_of(&ended.commands());
+    let pieces = received.iter().filter(|c| *c == "flash:userdata").count();
+    let mut expected: Vec<String> = [
+        "flash:boot_a",
+        "flash:init_boot_a",
+        "flash:vendor_boot_a",
+        "flash:vendor_kernel_boot_a",
+        "flash:dtbo_a",
+    ]
+    .map(String::from)
+    .to_vec();
+    expected.extend(vec!["flash:userdata".to_string(); pieces]);
+    expected.push("reboot".to_string());
+    assert!(pieces >= 1);
+    assert_eq!(received, expected);
+    // Neither the question of what slot B holds nor the measurement
+    for never in ["slot-b", "slot-probe", "slot-probe-put-back"] {
+        assert!(!ended.states().contains(&never), "{:?}", ended.states());
+    }
+}
+
+#[test]
+fn a_release_on_the_running_slot_stops_a_phone_on_slot_b_without_asking_what_it_holds() {
+    // The app's json mode asks what slot B holds of a format-1 release; a
+    // format-2 release that accepts slot a only stops instead
+    for write in [false, true] {
+        let (mut tool, _) = running_run("running-b", write);
+        assert_eq!(tool.act(json!({"type": "acknowledge"})).state(), "phone");
+        let stopped = tool.act(json!({"type": "read-phone"}));
+        assert_eq!(stopped.state(), "stopped");
+        assert_eq!(stopped.screen["stop"], "current-slot-not-accepted");
+        assert_eq!(stopped.screen["retry"], "stops-again");
+        assert!(stopped.screen["choices"].as_array().unwrap().is_empty());
+        let ended = tool.quit();
+        assert!(
+            ended.stderr.contains("0 others; partitions written: 0"),
+            "{}",
+            ended.stderr
+        );
+    }
+}
+
+// ---- Repair (protocol 7, docs/DESIGN.md §11) -----------------------------------
+
+/// A run on the format-2 test release, started as a Repair.
+fn repair_run(state: &str, write: bool, start: Value) -> (Tool, Reply) {
+    let dir = running_fixture();
+    let mut args = vec!["--release", dir.to_str().unwrap(), "--fake-phone", state];
+    if write {
+        args.push("--write");
+    }
+    let mut tool = Tool::with_args(&args);
+    assert_eq!(tool.hear()["protocol"], 7);
+    tool.say(json!({"type": "hello", "protocol": 7, "app": "the tests", "version": "0"}));
+    let first = tool.act(start);
+    (tool, first)
+}
+
+#[test]
+fn start_with_repair_writes_the_running_slots_boot_images_and_nothing_else() {
+    let (mut tool, first) = repair_run("running-a", true, json!({"type": "start", "repair": true}));
+    assert_eq!(first.state(), "warning");
+    assert_eq!(first.screen["title"], "Repair: read this once");
+    assert_eq!(tool.act(json!({"type": "acknowledge"})).state(), "phone");
+    // From the look straight to the dry run: no terms, no file, no answers
+    assert_eq!(tool.act(json!({"type": "read-phone"})).state(), "dry-run");
+    let confirm = tool.act(json!({"type": "dry-run"}));
+    assert_eq!(confirm.state(), "confirm", "{:?}", confirm.screen);
+    let plan: Vec<&str> = confirm.screen["plan"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap())
+        .collect();
+    assert_eq!(plan.len(), 6, "{plan:?}");
+    assert!(plan[0].starts_with("boot_a: "), "{plan:?}");
+    assert_eq!(plan[5], "then: restart the phone (reboot)");
+    assert!(!plan.iter().any(|l| l.contains("userdata")), "{plan:?}");
+    assert_eq!(
+        tool.act(json!({"type": "confirm", "typed": "cheetah"}))
+            .state(),
+        "write"
+    );
+    let repaired = tool.act(json!({"type": "write"}));
+    assert_eq!(repaired.state(), "repaired", "{:?}", repaired.screen);
+    assert_eq!(repaired.screen["action"], "none");
+    let ended = tool.quit();
+    assert_eq!(
+        writes_of(&ended.commands()),
+        [
+            "flash:boot_a",
+            "flash:init_boot_a",
+            "flash:vendor_boot_a",
+            "flash:vendor_kernel_boot_a",
+            "flash:dtbo_a",
+            "reboot"
+        ]
+    );
+    for never in [
+        "google-terms",
+        "factory-image",
+        "answers",
+        "slot-b",
+        "installed",
+    ] {
+        assert!(!ended.states().contains(&never), "{:?}", ended.states());
+    }
+}
+
+#[test]
+fn repair_without_write_or_with_reinstall_writes_nothing() {
+    // The tool not started with --write: the core stops the Repair
+    let (tool, first) = repair_run("running-a", false, json!({"type": "start", "repair": true}));
+    assert_eq!(first.state(), "stopped");
+    assert_eq!(first.screen["stop"], "repair-needs-write");
+    let ended = tool.quit();
+    assert!(ended.commands().is_empty(), "{:?}", ended.commands());
+    // A Repair is no reinstall, and "repair" is true or false
+    for start in [
+        json!({"type": "start", "repair": true, "reinstall": true}),
+        json!({"type": "start", "repair": "yes"}),
+    ] {
+        let dir = running_fixture();
+        let mut tool = Tool::with_args(&[
+            "--release",
+            dir.to_str().unwrap(),
+            "--fake-phone",
+            "running-a",
+            "--write",
+        ]);
+        tool.hear();
+        tool.say(json!({"type": "hello", "protocol": 7, "app": "the tests", "version": "0"}));
+        tool.say(start.clone());
+        let said = tool.hear();
+        assert_eq!(said["type"], "error", "{start}: {said}");
+        let ended = tool.quit();
+        assert!(ended.commands().is_empty(), "{start}");
+    }
+    // A format-1 release: stopped in begin, with nothing asked
+    let dir = fixture();
+    let mut tool = Tool::with_args(&[
+        "--release",
+        dir.to_str().unwrap(),
+        "--fake-phone",
+        "ready",
+        "--write",
+    ]);
+    tool.hear();
+    tool.say(json!({"type": "hello", "protocol": 7, "app": "the tests", "version": "0"}));
+    let first = tool.act(json!({"type": "start", "repair": true}));
+    assert_eq!(first.screen["stop"], "repair-not-for-this-release");
+    let ended = tool.quit();
+    assert!(ended.commands().is_empty());
 }
