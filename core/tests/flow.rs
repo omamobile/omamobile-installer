@@ -409,6 +409,9 @@ fn nothing_happens_before_the_warning_is_accepted() {
         "This release is a test",
         "https://omamobile.org/devices/cheetah",
         "You can go back",
+        "Emergency calls (911, 112) don't work on this phone yet",
+        "not encrypted yet",
+        "doesn't protect a lost or stolen phone",
     ] {
         assert!(text.contains(said), "the warning doesn't say: {said}");
     }

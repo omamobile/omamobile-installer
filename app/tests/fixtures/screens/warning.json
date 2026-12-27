@@ -14,11 +14,15 @@
       "command": null
     },
     {
-      "text": "Omamobile replaces Android as the phone's system. There are no Google apps and no Play Store, and Android apps don't run on it. This release is a test: some things a phone normally does are missing or unfinished. The list for this phone: https://omamobile.org/devices/cheetah",
+      "text": "Omamobile replaces Android as the phone's system. There are no Google apps and no Play Store, and Android apps don't run on it. This release is a test: some things a phone normally does are missing or unfinished. Emergency calls (911, 112) don't work on this phone yet. Keep another phone for emergencies. The list for this phone: https://omamobile.org/devices/cheetah",
       "command": null
     },
     {
       "text": "You can go back. Android stays on the phone, unused, as a quick way back, and Google's own tools can put the phone back as it was sold. The install guide's \"Going back to Android\" has the steps.",
+      "command": null
+    },
+    {
+      "text": "What you keep on the phone is not encrypted yet, and the bootloader stays unlocked. The lock screen doesn't protect a lost or stolen phone: someone who has it and a computer can read or change what is on it.",
       "command": null
     }
   ],

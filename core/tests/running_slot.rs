@@ -502,6 +502,11 @@ fn the_confirmation_says_android_is_replaced_and_the_way_back() {
         .steps
         .iter()
         .any(|s| s.text.contains(ANDROID_REPLACED) && s.text.contains(GO_BACK_TO_ANDROID)));
+    // The notice about the phone's data is there for this shape of install too
+    assert!(warning
+        .steps
+        .iter()
+        .any(|s| s.text.contains("not encrypted yet")));
     // No notice: nothing rests on anyone's word
     assert_eq!(screen.notice, None);
     // The last screen
