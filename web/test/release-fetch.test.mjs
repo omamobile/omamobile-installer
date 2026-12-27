@@ -174,6 +174,9 @@ test("a tab closed in the middle: the next visit goes on from the last part that
   const store = await Store.open(await storage.getDirectory(), "cheetah", r.pointer.version);
   const root = r.files.at(-1);
   const at = Math.floor(root.size * 0.6);
+  // What had arrived when the tab closed. It can be past `at`, and past the
+  // end of another part: the network decides how much one read brings
+  let arrived = 0;
   await refuses(
     downloadRelease({
       release: r.verified,
@@ -183,14 +186,18 @@ test("a tab closed in the middle: the next visit goes on from the last part that
       storage,
       ...quick,
       onEvent: (e) => {
-        if (e.type === "download" && e.name === root.name && e.done >= at) storage.crash();
+        if (e.type === "download" && e.name === root.name && e.done >= at && !arrived) {
+          arrived = e.done;
+          storage.crash();
+        }
       },
     }),
     "storage",
   );
   storage.reopen();
   const kept = (await store.parts(root.name)).reduce((n, p) => n + p.file.size, 0);
-  assert.ok(kept > 0 && kept % PART === 0 && kept <= at, `only whole closed parts are kept (${kept})`);
+  assert.ok(arrived >= at && arrived < root.size, `the tab closed in the middle (${arrived} of ${root.size})`);
+  assert.equal(kept, arrived - (arrived % PART), "every closed part is kept, and nothing of the open one");
   const before = server.asked.length;
   const d = await download("ok", storage);
   await same(d.got, d.files);
