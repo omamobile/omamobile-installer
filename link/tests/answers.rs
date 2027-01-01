@@ -13,6 +13,12 @@ fn base() -> Answers {
     common::answers().get().clone()
 }
 
+/// The groups a phone has, which no owner can be named after.
+const GROUPS: &str =
+    "adm audio clock disk docker empower feedbackd floppy games i2c input kmem kvm locate \
+    lock log mem network optical power proc render rfkill scanner seat sgx smmsp storage \
+    sys tty users utmp uucp video wheel";
+
 /// Every case: a field, a value for it (`None`: the key left out), and the
 /// reason it is refused for, if it is.
 fn cases() -> Vec<(Field, Option<String>, Option<&'static str>)> {
@@ -312,6 +318,10 @@ fn cases() -> Vec<(Field, Option<String>, Option<&'static str>)> {
         for c in ['\u{1}', '\u{8}', '\u{1b}', '\u{1f}', '\u{7f}'] {
             v.push((f, Some(format!("ab{c}cd")), Some(reason::CONTROL)));
         }
+    }
+    // a phone's groups: useradd makes one named after the owner
+    for group in GROUPS.split(' ') {
+        v.push((Username, s(group), Some(reason::RESERVED)));
     }
     v
 }

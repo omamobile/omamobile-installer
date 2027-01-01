@@ -1126,7 +1126,7 @@ pub struct AnswersSummary {
 pub const TIMEZONE_MAX: usize = 64;
 
 /// Names the system uses (install-phone's `RESERVED`).
-const RESERVED: [&str; 34] = [
+const RESERVED: [&str; 69] = [
     "root",
     "alarm",
     "omamobile",
@@ -1161,6 +1161,41 @@ const RESERVED: [&str; 34] = [
     "builder",
     "admin",
     "systemd",
+    "adm",
+    "audio",
+    "clock",
+    "disk",
+    "docker",
+    "empower",
+    "feedbackd",
+    "floppy",
+    "games",
+    "i2c",
+    "input",
+    "kmem",
+    "kvm",
+    "locate",
+    "lock",
+    "log",
+    "mem",
+    "network",
+    "optical",
+    "power",
+    "proc",
+    "render",
+    "rfkill",
+    "scanner",
+    "seat",
+    "sgx",
+    "smmsp",
+    "storage",
+    "sys",
+    "tty",
+    "users",
+    "utmp",
+    "uucp",
+    "video",
+    "wheel",
 ];
 
 fn has_control(s: &str) -> bool {
