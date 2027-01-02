@@ -21,6 +21,8 @@
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$here/..
+# shellcheck source=web/headless.sh
+. "$here/headless.sh"
 only_node=0
 [[ ${1:-} == --node ]] && only_node=1
 command -v node >/dev/null || { echo "preview-test: node is needed" >&2; exit 1; }
@@ -38,28 +40,16 @@ fi
 [[ -n $browser ]] || { echo "preview-test: no Chromium found (set CHROMIUM, or run with --node)" >&2; exit 1; }
 
 work=$root/target/preview-test
-rm -rf "$work"; mkdir -p "$work/profile"
+rm -rf "$work"; mkdir -p "$work"
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 python3 "$here/serve.py" "$port" --dir dist-preview-test >"$work/server.log" 2>&1 &
 server=$!
 trap 'kill "$server" ${chrome:-} 2>/dev/null || true' EXIT
 for _ in $(seq 50); do grep -q "^http://" "$work/server.log" && break; sleep 0.1; done
 
-hide=()
-if command -v bwrap >/dev/null && bwrap --dev-bind / / --dev /dev true 2>/dev/null; then
-  hide=(bwrap --dev-bind / / --dev /dev --tmpfs /sys/bus/usb --tmpfs /run/udev --)
-fi
-"${hide[@]}" "$browser" --headless=new --no-first-run --disable-gpu --no-sandbox \
-  --disable-blink-features=WebUSB --user-data-dir="$work/profile" \
-  --host-resolver-rules='MAP * ~NOTFOUND, EXCLUDE 127.0.0.1' \
-  --disable-background-networking --disable-component-update --disable-sync \
-  --disable-domain-reliability --no-default-browser-check --no-pings \
-  "http://127.0.0.1:$port/" >"$work/browser.log" 2>&1 &
-chrome=$!
-for _ in $(seq 600); do grep -q "^selftest-result" "$work/server.log" && break; sleep 0.1; done
-result=$(sed -n 's/^selftest-result //p' "$work/server.log" | head -1)
+headless_run "$browser" "http://127.0.0.1:$port/" "$work"
 [[ -n $result ]] || {
-  echo "preview-test: the page sent no result in 60 s; see $work" >&2
+  echo "preview-test: no result from the page; see $work" >&2
   tail -n 20 "$work/browser.log" >&2 || true
   exit 1
 }

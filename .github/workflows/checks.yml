@@ -79,6 +79,10 @@ jobs:
         run: |
           web/build.sh selftest
           grep -q fake_phone web/dist/pkg/omamobile_installer_web.js
+      # When the headless browser is started again, and when it isn't, with
+      # a stand-in for the browser
+      - name: The headless browser's start
+        run: web/test/headless-test.sh
       # The only test of the page's own script: every state of the flow
       # clicked through against the pretend phone, in a headless browser
       # that is held to 127.0.0.1 (web/selftest.sh). It builds the self-test
