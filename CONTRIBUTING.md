@@ -54,6 +54,7 @@ web/selftest.sh                           # needs a Chromium; it is held to 127.
 cargo build --release --locked -p omamobile-installer-cli && web/build.sh
 tools/check-shipping --built --control target/debug/omamobile-install   # reads the built tool, loads the page's module in node; runs neither
 web/preview-test.sh                       # the page's write preview against a pretend phone; needs node and a Chromium (--node: node only)
+web/test/headless-test.sh                 # when the two headless runs start the browser again; with a stand-in, needs no browser
 web/build.sh web-write-preview && tools/check-shipping --preview         # the preview build holds the write path, and says so
 ```
 

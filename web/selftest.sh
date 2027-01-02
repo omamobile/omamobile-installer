@@ -22,6 +22,8 @@
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$here/..
+# shellcheck source=web/headless.sh
+. "$here/headless.sh"
 browser=${CHROMIUM:-}
 if [[ -z $browser ]]; then
   for b in chromium chromium-browser google-chrome google-chrome-stable; do
@@ -32,7 +34,7 @@ fi
 
 "$here/build.sh" selftest >/dev/null
 work=$root/target/selftest
-rm -rf "$work"; mkdir -p "$work/profile"
+rm -rf "$work"; mkdir -p "$work"
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 # --stand-in: Google's server is a stand-in on this computer, and the page's
 # policy lets it fetch from nowhere else, so the run reaches nothing of Google's
@@ -48,21 +50,9 @@ server=$!
 trap 'kill "$server" "$releases" ${chrome:-} 2>/dev/null || true' EXIT
 for _ in $(seq 50); do grep -q "^http://" "$work/server.log" && break; sleep 0.1; done
 
-hide=()
-if command -v bwrap >/dev/null && bwrap --dev-bind / / --dev /dev true 2>/dev/null; then
-  hide=(bwrap --dev-bind / / --dev /dev --tmpfs /sys/bus/usb --tmpfs /run/udev --)
-fi
-"${hide[@]}" "$browser" --headless=new --no-first-run --disable-gpu --no-sandbox \
-  --disable-blink-features=WebUSB --user-data-dir="$work/profile" \
-  --host-resolver-rules='MAP * ~NOTFOUND, EXCLUDE 127.0.0.1' \
-  --disable-background-networking --disable-component-update --disable-sync \
-  --disable-domain-reliability --no-default-browser-check --no-pings \
-  "http://127.0.0.1:$port/?selftest" >"$work/browser.log" 2>&1 &
-chrome=$!
-for _ in $(seq 600); do grep -q "^selftest-result" "$work/server.log" && break; sleep 0.1; done
-result=$(sed -n 's/^selftest-result //p' "$work/server.log" | head -1)
+headless_run "$browser" "http://127.0.0.1:$port/?selftest" "$work"
 [[ -n $result ]] || {
-  echo "selftest: the page sent no result in 60 s; see $work" >&2
+  echo "selftest: no result from the page; see $work" >&2
   # Most often the browser, not the page: say what it said
   tail -n 20 "$work/browser.log" >&2 || true
   exit 1

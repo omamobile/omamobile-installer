@@ -108,7 +108,7 @@ once() {
 # that session: nothing names it
 feature='enable-''writes'
 none "nothing names the web page's old write switch" "$feature|enable_writes" \
-  web/Cargo.toml web/src/*.rs web/static/* web/build.sh web/selftest.sh web/serve.py \
+  web/Cargo.toml web/src/*.rs web/static/* web/build.sh web/selftest.sh web/headless.sh web/serve.py \
   "${preview_page[@]}" "${preview_tests[@]}" web/preview-test.sh \
   cli/Cargo.toml core/Cargo.toml usb/Cargo.toml .cargo/config.toml .github/workflows/*.yml
 
@@ -394,7 +394,7 @@ none "the write preview's page offers no override and runs no command" \
 once "a build that is not the write preview copies none of its scripts" \
   'cp "$here"/preview/index.html "$here"/preview/*.js "$dist/"' web/build.sh
 none "the self-test of the page that ships is not built with the write preview" \
-  "$preview_feature" web/selftest.sh
+  "$preview_feature" web/selftest.sh web/headless.sh
 # One preview build: the write preview holds the install link's preview too
 if grep -qE "^$preview_feature *= *\[" web/Cargo.toml && sed -n "/^$preview_feature *= *\[/,/\]/p" web/Cargo.toml | grep -qF '"link-preview"'; then
   ok "the $preview_feature feature turns on link-preview: one preview build holds both"
