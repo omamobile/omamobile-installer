@@ -152,6 +152,11 @@ pub struct Args {
 }
 
 impl Args {
+    /// Google's server, through the proxy the owner named, if any.
+    fn google(&self) -> Fetcher {
+        Fetcher::google(self.proxy.clone())
+    }
+
     pub fn parse(args: &[&str]) -> Result<Self, String> {
         let mut out = Args::default();
         let mut it = args.iter();
@@ -916,8 +921,6 @@ struct Driver<P: Phones> {
     release: Option<PathBuf>,
     work_dir: Option<PathBuf>,
     fetcher: Fetcher,
-    /// The owner named a proxy for the download (`--proxy`).
-    proxied: bool,
     /// The tool was started with `--write`.
     may_write: bool,
     lines: Lines,
@@ -1537,7 +1540,6 @@ impl<P: Phones> Driver<P> {
                 download_factory_zip(
                     &mut started.flow,
                     &self.fetcher,
-                    self.proxied,
                     self.work_dir.as_deref(),
                     &name,
                     &mut Wire::new(&mut self.lines),
@@ -1742,7 +1744,6 @@ fn drive<P: Phones>(
         release: args.release,
         work_dir: args.work_dir,
         fetcher,
-        proxied: args.proxy.is_some(),
         may_write: args.write,
         lines: Lines::read(),
         greeted: false,
@@ -1807,7 +1808,7 @@ pub fn run(args: &[&str]) -> ExitCode {
         phones.record();
         return code;
     }
-    let fetcher = Fetcher::google(args.proxy.clone());
+    let fetcher = args.google();
     let seams = if args.write { Seams::system() } else { None };
     drive(Usb::default(), release_keys, fetcher, seams, args).1
 }
@@ -1857,7 +1858,10 @@ mod tests {
         // The flow writes only when the tool was started with --write
         assert!(!Args::parse(&["--release", "DIR"]).unwrap().write);
         assert!(Args::parse(&["--release", "DIR", "--write"]).unwrap().write);
-        assert!(Args::parse(&["--proxy", "http://127.0.0.1:8080"]).is_ok());
+        // A named proxy is the one a real download uses, and there is no other
+        let named = Args::parse(&["--proxy", "http://127.0.0.1:8080"]).unwrap();
+        assert!(named.google().proxied());
+        assert!(!Args::default().google().proxied());
         assert!(Args::parse(&["--proxy", "socks5://127.0.0.1:8080"]).is_err());
         #[cfg(feature = "fake-phone")]
         {

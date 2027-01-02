@@ -895,6 +895,15 @@ impl Fetcher {
         Ok(Fetcher::StandIn(agent(false, None), at))
     }
 
+    /// Whether the download goes through a proxy, as its client is set up.
+    fn proxied(&self) -> bool {
+        match self {
+            Fetcher::Google(agent) => agent.config().proxy().is_some(),
+            #[cfg(feature = "fake-phone")]
+            _ => false,
+        }
+    }
+
     /// How long a body may stay silent before the try is ended.
     fn body_idle(&self) -> Duration {
         match self {
@@ -1118,7 +1127,6 @@ fn fetch(
 fn download_factory_zip(
     flow: &mut Flow,
     fetcher: &Fetcher,
-    proxied: bool,
     work_dir: Option<&Path>,
     name: &str,
     watch: &mut dyn Watch,
@@ -1139,7 +1147,7 @@ fn download_factory_zip(
     watch.note(&format!(
         "downloading {name} into {}{}",
         dir.display(),
-        if proxied {
+        if fetcher.proxied() {
             ", through the proxy named with --proxy"
         } else {
             ""
@@ -1222,8 +1230,6 @@ struct FactoryImage {
     /// Where a download is kept (`--work-dir`).
     work_dir: Option<PathBuf>,
     fetcher: Fetcher,
-    /// The owner named a proxy for the download (`--proxy`).
-    proxied: bool,
     /// Where the install link's radio backup goes (`--backup-dir`).
     backup_dir: Option<PathBuf>,
 }
@@ -1372,7 +1378,6 @@ fn run_flow<T: Transport, S: probe::ProbeSeams>(
                 download_factory_zip(
                     &mut flow,
                     &factory.fetcher,
-                    factory.proxied,
                     factory.work_dir.as_deref(),
                     name,
                     &mut Terminal::default(),
@@ -1817,7 +1822,8 @@ fn run() -> Res<bool> {
         [command @ ("install" | "flow" | "repair"), dir, rest @ ..] => {
             let (mut serial, mut fake, mut dry_run, mut write) = (None, None, false, false);
             let (mut options, mut fake_google) = (FlowOptions::default(), None);
-            let (mut own_file, mut work_dir, mut proxy) = (None, None, None);
+            let (mut own_file, mut work_dir) = (None, None);
+            let mut fetcher = Fetcher::google(None);
             let mut backup_dir = None;
             // `repair DIR` on a real phone; `flow DIR --repair` on the
             // pretend one
@@ -1849,7 +1855,7 @@ fn run() -> Res<bool> {
                     "--work-dir" => work_dir = it.next().map(PathBuf::from),
                     "--backup-dir" => backup_dir = it.next().map(PathBuf::from),
                     // The one way a proxy is used: named here, by the owner
-                    "--proxy" => proxy = Some(parse_proxy(it.next().copied())?),
+                    "--proxy" => fetcher = Fetcher::google(Some(parse_proxy(it.next().copied())?)),
                     "--fake-google" => fake_google = it.next().copied(),
                     other => return Err(format!("unknown argument {other}").into()),
                 }
@@ -1857,8 +1863,7 @@ fn run() -> Res<bool> {
             let factory = FactoryImage {
                 own_file,
                 work_dir,
-                proxied: proxy.is_some(),
-                fetcher: Fetcher::google(proxy.clone()),
+                fetcher,
                 backup_dir,
             };
             let dir = Path::new(dir);
@@ -1896,7 +1901,7 @@ fn run() -> Res<bool> {
                 ("flow", None, Some(scenario)) => {
                     // A pretend run must not reach outside this computer:
                     // refuse --proxy before any network call
-                    if proxy.is_some() {
+                    if factory.fetcher.proxied() {
                         return Err(
                             "--proxy is for a real download only: a pretend run never reaches outside this computer"
                                 .into(),
@@ -1948,26 +1953,22 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod proxy_agent_tests {
-    use super::{agent, parse_proxy};
+    use super::{parse_proxy, Fetcher};
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
 
-    /// A named `--proxy` still reaches the HTTP client on a real download
-    /// path.
+    /// A real download asks the proxy the owner named to reach Google.
     #[test]
-    fn a_named_proxy_is_used_by_the_http_client() {
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let log = heard.clone();
+    fn a_real_download_goes_through_the_named_proxy() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let at = listener.local_addr().unwrap();
-        thread::spawn(move || {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let heard = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
             let (mut line, mut byte) = (Vec::new(), [0u8; 1]);
             while !line.ends_with(b"\r\n") && line.len() < 512 {
                 match stream.read(&mut byte) {
@@ -1975,20 +1976,26 @@ mod proxy_agent_tests {
                     _ => break,
                 }
             }
-            log.lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(&line).trim().to_string());
             let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+            String::from_utf8_lossy(&line).trim().to_string()
         });
-        let proxy = parse_proxy(Some(&format!("http://{at}"))).unwrap();
-        let client = agent(false, Some(proxy));
-        let _ = client.get("http://127.0.0.1:9/factory.zip").call();
-        let heard = heard.lock().unwrap().clone();
-        assert_eq!(heard.len(), 1, "{heard:?}");
-        assert!(
-            heard[0].contains("127.0.0.1:9"),
-            "proxy should be asked for the origin: {heard:?}"
-        );
+        let fetcher = Fetcher::google(Some(parse_proxy(Some(&format!("http://{at}"))).unwrap()));
+        // Checked before the request: without the proxy it would reach Google
+        assert!(fetcher.proxied());
+        #[allow(irrefutable_let_patterns)]
+        let Fetcher::Google(client) = &fetcher
+        else {
+            panic!("a real download asks Google");
+        };
+        assert!(client.get("https://dl.google.com/f.zip").call().is_err());
+        let heard = heard.join().unwrap();
+        assert!(heard.starts_with("CONNECT dl.google.com:443 "), "{heard}");
+    }
+
+    /// Without `--proxy` there is none, whatever the environment names.
+    #[test]
+    fn a_real_download_has_no_proxy_unless_one_is_named() {
+        assert!(!Fetcher::google(None).proxied());
     }
 }
 
