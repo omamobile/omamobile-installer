@@ -1642,6 +1642,12 @@ fn the_dry_run_judges_the_phone_again() {
     assert_eq!(flow.screen().state, "phone");
 }
 
+/// The groups a phone has, which no owner can be named after.
+const GROUPS: &str =
+    "adm audio clock disk docker empower feedbackd floppy games i2c input kmem kvm locate \
+    lock log mem network optical power proc render rfkill scanner seat sgx smmsp storage \
+    sys tty users utmp uucp video wheel";
+
 #[test]
 fn the_owners_answers_follow_install_phones_rules() {
     let good = AnswersInput {
@@ -1691,6 +1697,18 @@ fn the_owners_answers_follow_install_phones_rules() {
             }),
             [AnswerField::Username],
             "{bad}"
+        );
+    }
+    // The groups of a phone: useradd makes one named after the owner.
+    for group in GROUPS.split(' ') {
+        assert_eq!(
+            fields(AnswersInput {
+                username: group,
+                hostname: "phone",
+                ..good.clone()
+            }),
+            [AnswerField::Username],
+            "{group}"
         );
     }
     assert!(OwnerAnswers::check(&AnswersInput {
